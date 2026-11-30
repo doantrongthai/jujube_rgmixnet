@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -122,8 +123,24 @@ def create_dataloaders(cfg: dict, split_seed: int = SPLIT_SEED,
     val_ds = Subset(full_eval_tf, val_idx)
     test_ds = Subset(full_eval_tf, test_idx)
 
+    # Record relative paths for reproducible split auditing (does not alter split indices)
+    def _rel_paths(indices: List[int]) -> List[str]:
+        return [Path(full_aug.samples[i][0]).relative_to(root).as_posix() for i in indices]
+
+    split_files = {
+        "train": _rel_paths(train_idx),
+        "val": _rel_paths(val_idx),
+        "test": _rel_paths(test_idx),
+    }
+    hasher = hashlib.sha256()
+    for part in ("train", "val", "test"):
+        hasher.update((part + "\n").encode("utf-8"))
+        for rel in split_files[part]:
+            hasher.update((rel + "\n").encode("utf-8"))
+    split_sha256 = hasher.hexdigest()
+
     gen = make_generator(loader_seed)
-    loader_kw = {"num_workers": num_workers, "pin_memory": True,
+    loader_kw = {"num_workers": num_workers, "pin_memory": torch.cuda.is_available(),
                  "worker_init_fn": seed_worker, "generator": gen}
 
     return {
@@ -133,4 +150,6 @@ def create_dataloaders(cfg: dict, split_seed: int = SPLIT_SEED,
         "class_names": actual_classes,   # alphabetical = ImageFolder label order; yaml order is WRONG
         "num_classes": num_classes,
         "split_sizes": {"train": len(train_idx), "val": len(val_idx), "test": len(test_idx)},
+        "split_files": split_files,
+        "split_sha256": split_sha256,
     }

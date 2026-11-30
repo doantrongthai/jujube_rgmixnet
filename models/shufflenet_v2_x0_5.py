@@ -5,8 +5,8 @@ ARCH_NAME = "shufflenet_v2_x0_5"
 MODEL_CONFIGS = {"shufflenet_v2_x0_5": {"input_size": 224, "params_M": 1.37}}
 
 
-def build_model(name="shufflenet_v2_x0_5", num_classes=4, in_channels=3, **kwargs):
-    model = shufflenet_v2_x0_5(weights=ShuffleNet_V2_X0_5_Weights.IMAGENET1K_V1)
+def build_model(name="shufflenet_v2_x0_5", num_classes=4, in_channels=3, pretrained=True, **kwargs):
+    model = shufflenet_v2_x0_5(weights=ShuffleNet_V2_X0_5_Weights.IMAGENET1K_V1 if pretrained else None)
     in_features = model.fc.in_features
     model.fc = nn.Linear(in_features, num_classes)
     if in_channels != 3:

@@ -5,8 +5,8 @@ ARCH_NAME = "resnet18"
 MODEL_CONFIGS = {"resnet18": {"input_size": 224, "params_M": 11.69}}
 
 
-def build_model(name="resnet18", num_classes=4, in_channels=3, **kwargs):
-    model = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
+def build_model(name="resnet18", num_classes=4, in_channels=3, pretrained=True, **kwargs):
+    model = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
     in_features = model.fc.in_features
     model.fc = nn.Linear(in_features, num_classes)
     if in_channels != 3:

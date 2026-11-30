@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+
 import platform
 import random
 import subprocess
@@ -113,6 +116,12 @@ def collect_environment() -> Dict[str, Any]:
         env["torchvision"] = torchvision.__version__
     except Exception:
         env["torchvision"] = None
+
+    try:
+        import timm
+        env["timm"] = timm.__version__
+    except Exception:
+        env["timm"] = None
 
     try:
         import PIL

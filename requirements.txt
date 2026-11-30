@@ -2,9 +2,11 @@ torch
 torchvision
 timm
 numpy
+scipy
 Pillow
 PyYAML
 matplotlib
 tqdm
 gdown
 huggingface_hub
+ptflops

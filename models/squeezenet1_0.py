@@ -5,8 +5,8 @@ ARCH_NAME = "squeezenet1_0"
 MODEL_CONFIGS = {"squeezenet1_0": {"input_size": 224, "params_M": 1.25}}
 
 
-def build_model(name="squeezenet1_0", num_classes=4, in_channels=3, **kwargs):
-    model = squeezenet1_0(weights=SqueezeNet1_0_Weights.IMAGENET1K_V1)
+def build_model(name="squeezenet1_0", num_classes=4, in_channels=3, pretrained=True, **kwargs):
+    model = squeezenet1_0(weights=SqueezeNet1_0_Weights.IMAGENET1K_V1 if pretrained else None)
     model.classifier[1] = nn.Conv2d(512, num_classes, kernel_size=1)
     model.num_classes = num_classes
     if in_channels != 3:

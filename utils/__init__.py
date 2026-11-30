@@ -1,5 +1,11 @@
 from .metrics import MetricTracker
 from .logger import TrainingLogger, MultiSeedLogger
+from .deploy import (
+    count_parameters,
+    get_flops_gmacs,
+    get_model_size_mb,
+    reparameterize_for_deploy,
+)
 from .reproducibility import (
     collect_environment,
     get_rng_state,

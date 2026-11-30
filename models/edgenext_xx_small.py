@@ -8,10 +8,10 @@ MODEL_CONFIGS  = {
     "edgenext_xx_small": {"input_size": 256, "params_M": 1.33},
 }
 
-def build_model(name="edgenext_xx_small", num_classes=4, in_channels=3, **kwargs):
+def build_model(name="edgenext_xx_small", num_classes=4, in_channels=3, pretrained=True, **kwargs):
     model = timm.create_model(
         "edgenext_xx_small",
-        pretrained=True,
+        pretrained=pretrained,
         num_classes=num_classes,
         in_chans=in_channels,
     )

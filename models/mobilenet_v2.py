@@ -5,8 +5,8 @@ ARCH_NAME = "mobilenet_v2"
 MODEL_CONFIGS = {"mobilenet_v2": {"input_size": 224, "params_M": 3.50}}
 
 
-def build_model(name="mobilenet_v2", num_classes=4, in_channels=3, **kwargs):
-    model = mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1)
+def build_model(name="mobilenet_v2", num_classes=4, in_channels=3, pretrained=True, **kwargs):
+    model = mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1 if pretrained else None)
     in_features = model.classifier[1].in_features
     model.classifier[1] = nn.Linear(in_features, num_classes)
     if in_channels != 3:

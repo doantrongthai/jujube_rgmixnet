@@ -125,18 +125,24 @@ class MetricTracker:
     # ------------------------------------------------------------------
     @staticmethod
     def _binary_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
-        """AUC for one binary task via trapezoidal rule."""
+        """Exact binary ROC-AUC via trapezoidal rule with proper tie handling."""
+        y_true = np.asarray(y_true, dtype=np.float64)
+        y_score = np.asarray(y_score, dtype=np.float64)
         pos = y_true.sum()
         neg = len(y_true) - pos
         if pos == 0 or neg == 0:
             return float("nan")
-        idx = np.argsort(-y_score)
+        idx = np.argsort(-y_score, kind="mergesort")
         y_sorted = y_true[idx]
-        tps = np.cumsum(y_sorted)
-        fps = np.cumsum(1 - y_sorted)
-        tpr = np.concatenate([[0.0], tps / pos])
-        fpr = np.concatenate([[0.0], fps / neg])
-        _trapz = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # renamed in NumPy 2.0
+        scores_sorted = y_score[idx]
+        # Group identical score thresholds so ties produce linear segments (matches sklearn)
+        distinct_indices = np.where(np.diff(scores_sorted))[0]
+        threshold_idxs = np.r_[distinct_indices, y_sorted.size - 1]
+        tps = np.cumsum(y_sorted)[threshold_idxs]
+        fps = (1 + threshold_idxs) - tps
+        tpr = np.r_[0.0, tps / pos]
+        fpr = np.r_[0.0, fps / neg]
+        _trapz = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
         return float(_trapz(tpr, fpr))
 
     def auc_roc(self) -> Dict[str, float]:

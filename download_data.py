@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Dict, List
@@ -196,15 +197,16 @@ def ensure_dataset(dataset: str, data_root: str | None = None) -> str:
 
     print(f"\n  [{dataset}] Dataset not found or incomplete at '{root}'.")
 
+    tmp_dir = tempfile.gettempdir()
     if "hf_repo_id" in info:
         _require_huggingface_hub()
-        zip_path = f"/tmp/{dataset}.zip"
+        zip_path = os.path.join(tmp_dir, f"{dataset}.zip")
         _download_huggingface(info["hf_repo_id"], info["hf_filename"], zip_path)
 
         if "fruit_dirs" in info:
             # fruitvision.zip ships a nested Fruit/Condition layout that
             # needs merging into combined "Fruit_Condition" class folders.
-            extract_dir = f"/tmp/{dataset}_extract"
+            extract_dir = os.path.join(tmp_dir, f"{dataset}_extract")
             if os.path.isdir(extract_dir):
                 shutil.rmtree(extract_dir)
             _extract_zip(zip_path, extract_dir)
@@ -221,7 +223,7 @@ def ensure_dataset(dataset: str, data_root: str | None = None) -> str:
             _flatten_if_nested(root, expected)
     else:
         _require_gdown()
-        zip_path = f"/tmp/{dataset}.zip"
+        zip_path = os.path.join(tmp_dir, f"{dataset}.zip")
         _download_gdrive(info["gdrive_id"], zip_path)
         _extract_zip(zip_path, root)
         _flatten_if_nested(root, expected)

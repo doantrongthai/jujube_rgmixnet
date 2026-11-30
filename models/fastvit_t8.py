@@ -8,10 +8,10 @@ MODEL_CONFIGS  = {
     "fastvit_t8": {"input_size": 256, "params_M": 3.97},
 }
 
-def build_model(name="fastvit_t8", num_classes=4, in_channels=3, **kwargs):
+def build_model(name="fastvit_t8", num_classes=4, in_channels=3, pretrained=True, **kwargs):
     model = timm.create_model(
         "fastvit_t8",
-        pretrained=True,
+        pretrained=pretrained,
         num_classes=num_classes,
         in_chans=in_channels,
     )

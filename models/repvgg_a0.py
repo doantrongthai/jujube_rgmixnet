@@ -4,10 +4,10 @@ import torch.nn as nn
 ARCH_NAME = "repvgg_a0"
 MODEL_CONFIGS = {"repvgg_a0": {"input_size": 224, "params_M": 8.31}}
 
-def build_model(name="repvgg_a0", num_classes=4, in_channels=3, **kwargs):
+def build_model(name="repvgg_a0", num_classes=4, in_channels=3, pretrained=True, **kwargs):
     model = timm.create_model(
         "repvgg_a0",
-        pretrained=True,
+        pretrained=pretrained,
         num_classes=num_classes,
         in_chans=in_channels,
     )

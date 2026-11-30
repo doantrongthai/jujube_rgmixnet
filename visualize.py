@@ -111,7 +111,8 @@ class GradCAM:
         cam.remove_hooks()
     """
 
-    def __init__(self, model, target_layer=None):
+    def __init__(self, model, target_layer=None, input_size: int = 224, in_channels: int = 3):
+        import torch
         import torch.nn as nn
         self.model = model
         self._activations: Optional[np.ndarray] = None
@@ -119,13 +120,43 @@ class GradCAM:
         self._hooks: list = []
 
         if target_layer is None:
-            last_conv = None
+            # Auto-select the last Conv2d that actually outputs a spatial map (H>1, W>1),
+            # avoiding 1x1 convolutions inside SE / channel-gating blocks after GAP.
+            spatial_convs = []
+            probe_hooks = []
+
+            def _make_probe(mod):
+                def _hook(_m, _inp, out):
+                    if isinstance(out, torch.Tensor) and out.ndim == 4 and out.shape[2] > 1 and out.shape[3] > 1:
+                        spatial_convs.append(mod)
+                return _hook
+
             for m in model.modules():
                 if isinstance(m, nn.Conv2d):
-                    last_conv = m
-            if last_conv is None:
-                raise ValueError("No Conv2d layer found in model.")
-            target_layer = last_conv
+                    probe_hooks.append(m.register_forward_hook(_make_probe(m)))
+            try:
+                device = next(model.parameters()).device
+                dummy = torch.zeros(1, in_channels, input_size, input_size, device=device)
+                was_training = model.training
+                model.eval()
+                with torch.no_grad():
+                    model(dummy)
+                if was_training:
+                    model.train()
+            finally:
+                for h in probe_hooks:
+                    h.remove()
+
+            if spatial_convs:
+                target_layer = spatial_convs[-1]
+            else:
+                last_conv = None
+                for m in model.modules():
+                    if isinstance(m, nn.Conv2d):
+                        last_conv = m
+                if last_conv is None:
+                    raise ValueError("No Conv2d layer found in model.")
+                target_layer = last_conv
 
         self._register_hooks(target_layer)
 
@@ -188,20 +219,23 @@ class GradCAM:
 
 
 def _load_image_tensor(img_path: str, input_size: int, normalize_mean, normalize_std):
-    """Load a PIL image and return (display_array, model_tensor)."""
+    """Load a PIL image using the exact eval_transforms (Resize+CenterCrop)."""
     from PIL import Image
-    import torch
     from torchvision import transforms
 
     img = Image.open(img_path).convert("RGB")
-    display = np.array(img.resize((input_size, input_size)))
+    resize_crop = transforms.Compose([
+        transforms.Resize(int(input_size * 256 / 224)),
+        transforms.CenterCrop(input_size),
+    ])
+    cropped = resize_crop(img)
+    display = np.array(cropped)
 
     tfm = transforms.Compose([
-        transforms.Resize((input_size, input_size)),
         transforms.ToTensor(),
         transforms.Normalize(mean=normalize_mean, std=normalize_std),
     ])
-    tensor = tfm(img).unsqueeze(0)
+    tensor = tfm(cropped).unsqueeze(0)
     return display, tensor
 
 
@@ -236,7 +270,7 @@ def plot_gradcam_grid(
     if device is None:
         device = next(model.parameters()).device
 
-    cam_engine = GradCAM(model)
+    cam_engine = GradCAM(model, input_size=input_size)
     n = len(class_names)
     fig, axes = plt.subplots(2, n, figsize=(3 * n, 6))
     if n == 1:
@@ -581,7 +615,7 @@ def main():
     weights_path, data_root = _resolve_paths(args)
 
     # ── load checkpoint ─────────────────────────────────────────────────
-    ckpt = torch.load(weights_path, map_location=device)
+    ckpt = torch.load(weights_path, map_location=device, weights_only=False)
     cfg = ckpt.get("config", {})
     model_name = cfg.get("model")
     num_classes = cfg.get("num_classes")

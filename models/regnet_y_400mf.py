@@ -8,8 +8,8 @@ MODEL_CONFIGS  = {
     "regnet_y_400mf": {"input_size": 224, "params_M": 4.34},
 }
 
-def build_model(name="regnet_y_400mf", num_classes=4, in_channels=3, **kwargs):
-    model = regnet_y_400mf(weights=RegNet_Y_400MF_Weights.IMAGENET1K_V1)
+def build_model(name="regnet_y_400mf", num_classes=4, in_channels=3, pretrained=True, **kwargs):
+    model = regnet_y_400mf(weights=RegNet_Y_400MF_Weights.IMAGENET1K_V1 if pretrained else None)
     in_features = model.fc.in_features
     model.fc = nn.Linear(in_features, num_classes)
     if in_channels != 3:

@@ -8,10 +8,10 @@ MODEL_CONFIGS  = {
     "mobilevit_xxs": {"input_size": 256, "params_M": 1.27},
 }
 
-def build_model(name="mobilevit_xxs", num_classes=4, in_channels=3, **kwargs):
+def build_model(name="mobilevit_xxs", num_classes=4, in_channels=3, pretrained=True, **kwargs):
     model = timm.create_model(
         "mobilevit_xxs",
-        pretrained=True,
+        pretrained=pretrained,
         num_classes=num_classes,
         in_chans=in_channels,
     )

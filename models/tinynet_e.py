@@ -4,10 +4,10 @@ import torch.nn as nn
 ARCH_NAME = "tinynet_e"
 MODEL_CONFIGS = {"tinynet_e": {"input_size": 224, "params_M": 2.04}}
 
-def build_model(name="tinynet_e", num_classes=4, in_channels=3, **kwargs):
+def build_model(name="tinynet_e", num_classes=4, in_channels=3, pretrained=True, **kwargs):
     model = timm.create_model(
         "tinynet_e",
-        pretrained=True,
+        pretrained=pretrained,
         num_classes=num_classes,
         in_chans=in_channels,
     )
