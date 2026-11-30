@@ -1,20 +1,19 @@
 """
-JuFormer (EdgeJuFormer v4) — Lightweight Re-parameterized Convolutional Token-Mixing Network
---------------------------------------------------------------------------------------------
+JuFormer — Ultra-Lightweight Re-parameterized Convolutional Token-Mixing Network
+--------------------------------------------------------------------------------
 
-Core architecture (`juformer`, 100% compatible with existing v4 checkpoints):
-    1. RepDWConv (RepVGG-style multi-branch depthwise conv: 3×3 + 1×1 + Identity)
-       - Fuses analytically into a single 3×3 DWConv at deployment via `model.reparameterize()`
-    2. TinyTokenMixer (Stage 3, 14×14)
-       - MetaFormer-style lightweight contextual feature mixer (GN → 5×5 DWConv → PW MLP → Gate)
-    3. SEBlock (Stage 3, reduction=4)
-       - Channel recalibration for color/texture defect discrimination
+Main proposed baseline (`juformer`, width_mult=0.50, 85K deploy params, 0.0369 GMACs):
+    - Channels: c1=8, c2=16, c3=24, c4=32, c5=48 (90.4% params in Stage 3, 67.6% in TTM)
+    - Scaled-up family preserved for larger datasets / Pareto curve:
+        * `juformer`    (0.50x — 85K deploy, 0.0369 GMACs) [MAIN BASELINE; alias `juformer_xs`]
+        * `juformer_s`  (0.75x — 170K deploy, 0.0790 GMACs)
+        * `juformer_l`  (1.00x — 277K deploy, 0.0944 GMACs)
 
-Built-in Ablation & Iterative Proposal Suite (for seed-0 screening + full 5-seed validation):
+Built-in Ablation & Iterative Proposal Suite (ALL built cleanly on the 85K `juformer` base):
     Group A — Core Component Ablations (`juformer_a1` .. `juformer_a6`)
     Group B — Stage Placement Ablations (`juformer_p_s2`, `juformer_p_s3b`, `juformer_p_s23`, `juformer_p_all`)
-    Group C — Width & Depth Scaling (`juformer_xs`, `juformer_s`, `juformer_l`, `juformer_d_s2`, `juformer_d_s3`)
-    Group D — Architectural Proposals (`juformer_x_*`, 14 isolated hypotheses targeting small surface defects)
+    Group C — Width & Depth Scaling (`juformer_s`, `juformer_l`, `juformer_d_s2`, `juformer_d_s3`)
+    Group D — 16 Architectural Proposals tailored for 85K (`juformer_x_*`)
 
 Usage:
     python train.py --dataset jujube_ours --model juformer --seed 1 2 3 4 5
@@ -38,45 +37,48 @@ import torch.nn.functional as F
 ARCH_NAME = "juformer"
 
 MODEL_CONFIGS: Dict[str, Dict] = {
-    # ── Core model & width scaling (backward-compatible) ─────
-    "juformer":    {"input_size": 224, "width_mult": 1.00, "group": "base", "note": "Full v4 baseline (RepDW + TTM@S3 + SE@S3)"},
-    "juformer_s":  {"input_size": 224, "width_mult": 0.75, "group": "scale", "note": "Width 0.75x"},
-    "juformer_xs": {"input_size": 224, "width_mult": 0.50, "group": "scale", "note": "Width 0.50x"},
-    "juformer_l":  {"input_size": 224, "width_mult": 1.25, "group": "scale", "note": "Width 1.25x"},
+    # ── Main proposed baseline (85K deploy, 0.0369 GMACs) ────
+    "juformer":    {"input_size": 224, "width_mult": 0.50, "group": "base", "note": "Main proposed baseline (85K deploy, 0.0369 GMACs)"},
+    # Backward-compatible alias for existing juformer_xs checkpoints
+    "juformer_xs": {"input_size": 224, "width_mult": 0.50, "group": "alias", "note": "Alias identical to main `juformer` (0.50x, 85K)"},
 
-    # ── Group A: Core component ablations ────────────────────
-    "juformer_a1": {"input_size": 224, "width_mult": 1.00, "ablation": "no_repdw", "group": "component", "note": "Replace RepDWConv with static 3x3 DWConv"},
-    "juformer_a2": {"input_size": 224, "width_mult": 1.00, "ablation": "no_token", "group": "component", "note": "Remove TinyTokenMixer"},
-    "juformer_a3": {"input_size": 224, "width_mult": 1.00, "ablation": "no_se",    "group": "component", "note": "Remove SEBlock"},
-    "juformer_a4": {"input_size": 224, "width_mult": 1.00, "ablation": "cnn_only", "group": "component", "note": "Remove TinyTokenMixer + SEBlock (RepDW CNN only)"},
-    "juformer_a5": {"input_size": 224, "width_mult": 1.00, "ablation": "baseline", "group": "component", "note": "Plain Inverted Residual (remove RepDW + TTM + SE)"},
-    "juformer_a6": {"input_size": 224, "width_mult": 1.00, "ttm_gate": "none",     "group": "component", "note": "Keep TTM but remove its channel gate"},
+    # ── Scaled-up width & depth family (preserved) ───────────
+    "juformer_s":    {"input_size": 224, "width_mult": 0.75, "group": "scale", "note": "Scaled-up 1.5x width (170K deploy, 0.0790 GMACs)"},
+    "juformer_l":    {"input_size": 224, "width_mult": 1.00, "group": "scale", "note": "Scaled-up 2.0x width (277K deploy, 0.0944 GMACs)"},
+    "juformer_d_s2": {"input_size": 224, "width_mult": 0.50, "stage2_blocks": 2, "group": "scale", "note": "Deeper Stage 2 on 85K base (2 blocks at 28x28)"},
+    "juformer_d_s3": {"input_size": 224, "width_mult": 0.50, "stage3_blocks": 3, "group": "scale", "note": "Deeper Stage 3 on 85K base (3 blocks at 14x14)"},
 
-    # ── Group B: Stage placement ablations for TinyTokenMixer ─
-    "juformer_p_s2":  {"input_size": 224, "width_mult": 1.00, "token_stages": (2,),       "group": "placement", "note": "TTM only at Stage 2 (28x28)"},
-    "juformer_p_s3b": {"input_size": 224, "width_mult": 1.00, "token_stages": ("3b",),    "group": "placement", "note": "TTM only at last block of Stage 3 (14x14)"},
-    "juformer_p_s23": {"input_size": 224, "width_mult": 1.00, "token_stages": (2, 3),     "group": "placement", "note": "TTM at Stage 2 + Stage 3 (28x28 & 14x14)"},
-    "juformer_p_all": {"input_size": 224, "width_mult": 1.00, "token_stages": (1, 2, 3),  "group": "placement", "note": "TTM at all stages (56x56, 28x28, 14x14)"},
+    # ── Group A: Core component ablations (on 85K base) ──────
+    "juformer_a1": {"input_size": 224, "width_mult": 0.50, "ablation": "no_repdw", "group": "component", "note": "85K - RepDWConv (static 3x3 DWConv)"},
+    "juformer_a2": {"input_size": 224, "width_mult": 0.50, "ablation": "no_token", "group": "component", "note": "85K - TinyTokenMixer"},
+    "juformer_a3": {"input_size": 224, "width_mult": 0.50, "ablation": "no_se",    "group": "component", "note": "85K - SEBlock"},
+    "juformer_a4": {"input_size": 224, "width_mult": 0.50, "ablation": "cnn_only", "group": "component", "note": "85K - TinyTokenMixer - SEBlock (RepDW CNN only)"},
+    "juformer_a5": {"input_size": 224, "width_mult": 0.50, "ablation": "baseline", "group": "component", "note": "85K Plain Inverted Residual (-RepDW -TTM -SE)"},
+    "juformer_a6": {"input_size": 224, "width_mult": 0.50, "ttm_gate": "none",     "group": "component", "note": "85K - TTM channel gate (keep TTM DW+MLP)"},
 
-    # ── Group C: Depth scaling ablations ─────────────────────
-    "juformer_d_s2":  {"input_size": 224, "width_mult": 1.00, "stage2_blocks": 2, "group": "scale", "note": "Deeper Stage 2 (2 blocks at 28x28)"},
-    "juformer_d_s3":  {"input_size": 224, "width_mult": 1.00, "stage3_blocks": 3, "group": "scale", "note": "Deeper Stage 3 (3 blocks at 14x14)"},
+    # ── Group B: Stage placement ablations (on 85K base) ─────
+    "juformer_p_s2":  {"input_size": 224, "width_mult": 0.50, "token_stages": (2,),      "group": "placement", "note": "85K: TTM only at Stage 2 (28x28)"},
+    "juformer_p_s3b": {"input_size": 224, "width_mult": 0.50, "token_stages": ("3b",),   "group": "placement", "note": "85K: TTM only at last block of Stage 3 (14x14)"},
+    "juformer_p_s23": {"input_size": 224, "width_mult": 0.50, "token_stages": (2, 3),    "group": "placement", "note": "85K: TTM at Stage 2 + Stage 3 (28x28 & 14x14)"},
+    "juformer_p_all": {"input_size": 224, "width_mult": 0.50, "token_stages": (1, 2, 3), "group": "placement", "note": "85K: TTM at all stages (56x56, 28x28, 14x14)"},
 
-    # ── Group D: Architectural proposals (isolated hypotheses) ─
-    "juformer_x_res_ttm":  {"input_size": 224, "width_mult": 1.00, "ttm_residual": True,        "group": "proposal", "note": "Add residual skip inside TinyTokenMixer"},
-    "juformer_x_k7":       {"input_size": 224, "width_mult": 1.00, "ttm_kernel": 7,             "group": "proposal", "note": "7x7 DWConv inside TTM for wider 14x14 context"},
-    "juformer_x_ms_ttm":   {"input_size": 224, "width_mult": 1.00, "ttm_dw_type": "rep_ms5",    "group": "proposal", "note": "Re-param multi-scale (5x5+3x3) DWConv in TTM (0 deploy overhead)"},
-    "juformer_x_rep_ttm":  {"input_size": 224, "width_mult": 1.00, "ttm_dw_type": "rep_full5",  "group": "proposal", "note": "Full RepDW5x5 (5x5+3x3+1x1+Id) in TTM (0 deploy overhead)"},
-    "juformer_x_sp_gate":  {"input_size": 224, "width_mult": 1.00, "ttm_gate": "spatial",       "group": "proposal", "note": "Spatial gating in TTM (eliminates redundant GAP-SE)"},
-    "juformer_x_star_ttm": {"input_size": 224, "width_mult": 1.00, "ttm_type": "star",          "group": "proposal", "note": "Star-operation token mixer (element-wise nonlinear interaction)"},
-    "juformer_x_ca":       {"input_size": 224, "width_mult": 1.00, "attn_type": "ca",           "group": "proposal", "note": "Coordinate Attention replacing SEBlock at Stage 3"},
-    "juformer_x_cbam":     {"input_size": 224, "width_mult": 1.00, "attn_type": "cbam",         "group": "proposal", "note": "CBAM-lite (SE + 7x7 spatial attention) at Stage 3"},
-    "juformer_x_silu":     {"input_size": 224, "width_mult": 1.00, "act_type": "silu",          "group": "proposal", "note": "SiLU activation replacing ReLU in CNN path"},
-    "juformer_x_avgmax":   {"input_size": 224, "width_mult": 1.00, "pool_type": "avgmax",       "group": "proposal", "note": "Dual Avg+Max pooling head (preserves small mold spots)"},
-    "juformer_x_gem":      {"input_size": 224, "width_mult": 1.00, "pool_type": "gem",          "group": "proposal", "note": "Learnable GeM pooling head (+1 scalar param)"},
-    "juformer_x_mshead":   {"input_size": 224, "width_mult": 1.00, "multi_scale_head": True,    "group": "proposal", "note": "Multi-scale head fusing Stage 2 (28x28) + Stage 3 (14x14)"},
-    "juformer_x_drop":     {"input_size": 224, "width_mult": 1.00, "head_dropout": 0.2,         "group": "proposal", "note": "Classifier dropout p=0.2 to reduce small-dataset overfitting"},
-    "juformer_x_stem_ms":  {"input_size": 224, "width_mult": 1.00, "stem_type": "deep",         "group": "proposal", "note": "2-layer enhanced stem (3x3 s=2 + RepDW 3x3 + 1x1 PW)"},
+    # ── Group D: 16 Architectural proposals tailored for 85K ─
+    "juformer_x_res_ttm":  {"input_size": 224, "width_mult": 0.50, "ttm_residual": True,        "group": "proposal", "note": "85K + residual skip inside TinyTokenMixer (+0 params)"},
+    "juformer_x_k7":       {"input_size": 224, "width_mult": 0.50, "ttm_kernel": 7,             "group": "proposal", "note": "85K + 7x7 DWConv in TTM for wider 14x14 context"},
+    "juformer_x_ms_ttm":   {"input_size": 224, "width_mult": 0.50, "ttm_dw_type": "rep_ms5",    "group": "proposal", "note": "85K + re-param multi-scale (5x5+3x3) DWConv in TTM (0 deploy overhead)"},
+    "juformer_x_rep_ttm":  {"input_size": 224, "width_mult": 0.50, "ttm_dw_type": "rep_full5",  "group": "proposal", "note": "85K + full RepDW5x5 (5x5+3x3+1x1+Id) in TTM (0 deploy overhead)"},
+    "juformer_x_sp_gate":  {"input_size": 224, "width_mult": 0.50, "ttm_gate": "spatial",       "group": "proposal", "note": "85K + Spatial Gate in TTM (removes redundant GAP-SE, ~61K deploy)"},
+    "juformer_x_star_ttm": {"input_size": 224, "width_mult": 0.50, "ttm_type": "star",          "group": "proposal", "note": "85K + Star-operation token mixer (higher-order interaction, ~72K)"},
+    "juformer_x_ca":       {"input_size": 224, "width_mult": 0.50, "attn_type": "ca",           "group": "proposal", "note": "85K + Coordinate Attention replacing SE at Stage 3"},
+    "juformer_x_cbam":     {"input_size": 224, "width_mult": 0.50, "attn_type": "cbam",         "group": "proposal", "note": "85K + CBAM-lite (SE + 7x7 spatial attention) at Stage 3"},
+    "juformer_x_silu":     {"input_size": 224, "width_mult": 0.50, "act_type": "silu",          "group": "proposal", "note": "85K + SiLU activation replacing ReLU in CNN path (+0 params)"},
+    "juformer_x_avgmax":   {"input_size": 224, "width_mult": 0.50, "pool_type": "avgmax",       "group": "proposal", "note": "85K + Dual Avg+Max pooling head (preserves small mold spots)"},
+    "juformer_x_gem":      {"input_size": 224, "width_mult": 0.50, "pool_type": "gem",          "group": "proposal", "note": "85K + Learnable GeM pooling head (+1 param)"},
+    "juformer_x_mshead":   {"input_size": 224, "width_mult": 0.50, "multi_scale_head": True,    "group": "proposal", "note": "85K + Multi-scale head fusing Stage 2 (28x28) + Stage 3 (14x14)"},
+    "juformer_x_head96":   {"input_size": 224, "width_mult": 0.50, "head_channels": 96,         "group": "proposal", "note": "85K + Wider 96ch projection head (fixes 48ch bottleneck, +1.9K)"},
+    "juformer_x_drop":     {"input_size": 224, "width_mult": 0.50, "head_dropout": 0.2,         "group": "proposal", "note": "85K + Classifier dropout p=0.2 (+0 params)"},
+    "juformer_x_stem_ms":  {"input_size": 224, "width_mult": 0.50, "stem_type": "deep",         "group": "proposal", "note": "85K + 2-layer enhanced stem (3x3 s=2 + RepDW 3x3 + 1x1 PW)"},
+    "juformer_x_expand6":  {"input_size": 224, "width_mult": 0.50, "early_expand_ratio": 6,     "group": "proposal", "note": "85K + Expand ratio 6 in Stage 1/2 only (richer fine textures, +2.6K)"},
 }
 
 DEFAULT_VARIANT = "juformer"
@@ -618,12 +620,14 @@ class EdgeJuFormer(nn.Module):
     def __init__(
         self,
         num_classes: int = 5,
-        width_mult: float = 1.0,
+        width_mult: float = 0.5,
         drop_path: float = 0.1,
         ablation_mode: Optional[str] = None,
         token_stages: Tuple = (3,),
         stage2_blocks: int = 1,
         stage3_blocks: int = 2,
+        early_expand_ratio: int = 4,
+        head_channels: Optional[int] = None,
         act_type: str = "relu",
         attn_type: str = "se",
         ttm_type: str = "tiny",
@@ -641,7 +645,8 @@ class EdgeJuFormer(nn.Module):
         self.head_dropout_p = head_dropout
 
         c = lambda x: _round_ch(x * width_mult)
-        c1, c2, c3, c4, c5 = c(16), c(24), c(40), c(64), c(96)
+        c1, c2, c3, c4 = c(16), c(24), c(40), c(64)
+        c5 = head_channels if head_channels is not None else c(96)
 
         blk_kw = dict(
             ablation_mode=ablation_mode,
@@ -669,6 +674,7 @@ class EdgeJuFormer(nn.Module):
         # Stage 1 (56×56)
         self.stage1 = EdgeJuFormerBlock(
             c1, c2, stride=2,
+            expand_ratio=early_expand_ratio,
             use_token=(1 in token_stages),
             use_se=False,
             **blk_kw,
@@ -677,6 +683,7 @@ class EdgeJuFormer(nn.Module):
         # Stage 2 (28×28) — keep single block unwrapped when stage2_blocks==1 for exact checkpoint compatibility
         s2_first = EdgeJuFormerBlock(
             c2, c3, stride=2,
+            expand_ratio=early_expand_ratio,
             use_token=(2 in token_stages),
             use_se=False,
             **blk_kw,
@@ -688,6 +695,7 @@ class EdgeJuFormer(nn.Module):
             for _ in range(stage2_blocks - 1):
                 s2_list.append(EdgeJuFormerBlock(
                     c3, c3, stride=1,
+                    expand_ratio=early_expand_ratio,
                     use_token=(2 in token_stages),
                     use_se=False,
                     drop_path=drop_path * 0.5,
@@ -798,11 +806,15 @@ class EdgeJuFormer(nn.Module):
 # ============================================================
 
 def edgejuformer(num_classes: int = 5) -> EdgeJuFormer:
-    return EdgeJuFormer(num_classes=num_classes, width_mult=1.0)
+    return EdgeJuFormer(num_classes=num_classes, width_mult=0.5)
 
 
 def edgejuformer_s(num_classes: int = 5) -> EdgeJuFormer:
     return EdgeJuFormer(num_classes=num_classes, width_mult=0.75)
+
+
+def edgejuformer_l(num_classes: int = 5) -> EdgeJuFormer:
+    return EdgeJuFormer(num_classes=num_classes, width_mult=1.0)
 
 
 def edgejuformer_xs(num_classes: int = 5) -> EdgeJuFormer:
@@ -824,11 +836,13 @@ def build_model(
 
     model = EdgeJuFormer(
         num_classes=num_classes,
-        width_mult=cfg.get("width_mult", 1.0),
+        width_mult=cfg.get("width_mult", 0.5),
         ablation_mode=cfg.get("ablation"),
         token_stages=cfg.get("token_stages", (3,)),
         stage2_blocks=cfg.get("stage2_blocks", 1),
         stage3_blocks=cfg.get("stage3_blocks", 2),
+        early_expand_ratio=cfg.get("early_expand_ratio", 4),
+        head_channels=cfg.get("head_channels"),
         act_type=cfg.get("act_type", "relu"),
         attn_type=cfg.get("attn_type", "se"),
         ttm_type=cfg.get("ttm_type", "tiny"),

@@ -19,10 +19,10 @@ python download_data.py --dataset jujube
 ## Models
 
 ### Proposed Model (`models/juformer.py`, trained from scratch)
-- **Core & Scaling**: `juformer` (0.277M deploy), `juformer_xs` (0.50×), `juformer_s` (0.75×), `juformer_l` (1.25×), `juformer_d_s2`, `juformer_d_s3`
-- **Component Ablations**: `juformer_a1` (-RepDW), `juformer_a2` (-TTM), `juformer_a3` (-SE), `juformer_a4` (-TTM -SE), `juformer_a5` (plain IR), `juformer_a6` (-TTM Gate)
-- **Stage Placement Ablations**: `juformer_p_s2`, `juformer_p_s3b`, `juformer_p_s23`, `juformer_p_all`
-- **Architectural Proposals (for Seed-0 iterative screening)**: `juformer_x_res_ttm`, `juformer_x_k7`, `juformer_x_ms_ttm`, `juformer_x_rep_ttm`, `juformer_x_sp_gate`, `juformer_x_star_ttm`, `juformer_x_ca`, `juformer_x_cbam`, `juformer_x_silu`, `juformer_x_avgmax`, `juformer_x_gem`, `juformer_x_mshead`, `juformer_x_drop`, `juformer_x_stem_ms`
+- **Main Baseline & Scaled Family**: `juformer` (**85K deploy, 0.0369 GMACs**, alias `juformer_xs`), scaled-up `juformer_s` (170K, 0.75×) and `juformer_l` (277K, 1.00×), plus depth scaling `juformer_d_s2`, `juformer_d_s3`
+- **Component Ablations (on 85K base)**: `juformer_a1` (-RepDW), `juformer_a2` (-TTM), `juformer_a3` (-SE), `juformer_a4` (-TTM -SE), `juformer_a5` (plain IR), `juformer_a6` (-TTM Gate)
+- **Stage Placement Ablations (on 85K base)**: `juformer_p_s2`, `juformer_p_s3b`, `juformer_p_s23`, `juformer_p_all`
+- **16 Architectural Proposals (for Seed-0 iterative screening on 85K base)**: `juformer_x_res_ttm`, `juformer_x_k7`, `juformer_x_ms_ttm`, `juformer_x_rep_ttm`, `juformer_x_sp_gate`, `juformer_x_star_ttm`, `juformer_x_ca`, `juformer_x_cbam`, `juformer_x_silu`, `juformer_x_avgmax`, `juformer_x_gem`, `juformer_x_mshead`, `juformer_x_head96`, `juformer_x_drop`, `juformer_x_stem_ms`, `juformer_x_expand6`
 
 ### Standard Library Baselines (`torchvision` / `timm`, ImageNet pretrained by default; pass `--no-pretrained` for from-scratch)
 
