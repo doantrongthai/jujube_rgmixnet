@@ -35,19 +35,15 @@ from utils import (
 )
 
 DATASET_CONFIGS = {
-    "jujube":         str(PROJECT_ROOT / "configs" / "jujube.yaml"),
-    "jujube_ours":    str(PROJECT_ROOT / "configs" / "jujube_ours.yaml"),
-    "fruitvision":    str(PROJECT_ROOT / "configs" / "fruitvision.yaml"),
-    "sapota":         str(PROJECT_ROOT / "configs" / "sapota.yaml"),
-    "jujube_healthy": str(PROJECT_ROOT / "configs" / "jujube_healthy.yaml"),
-    "mango_dhds":     str(PROJECT_ROOT / "configs" / "mango_dhds.yaml"),
+    "jujube":      str(PROJECT_ROOT / "configs" / "jujube.yaml"),
+    "jujube_ours": str(PROJECT_ROOT / "configs" / "jujube_ours.yaml"),
 }
 SPLIT_SEED = 42
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Train JuFormer and standard baselines on jujube/fruit datasets",
+        description="Train JuFormer and standard baselines on jujube datasets",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -549,7 +545,7 @@ def main() -> None:
     device = get_device(args.device)
 
     print(f"\n{'='*65}")
-    print(f"  Fruit / Jujube Classification")
+    print(f"  Jujube Defect Classification")
     print(f"  Dataset : {args.dataset}")
     print(f"  Model   : {args.model}")
     print(f"  Loss    : {args.loss}")

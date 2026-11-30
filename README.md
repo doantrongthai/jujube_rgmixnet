@@ -7,12 +7,8 @@ Designed for reproducible A\*/Q1 evaluation: fixed 70/15/15 stratified split (`s
 
 | Dataset | Classes | Split seed |
 |---------|---------|------------|
-| `jujube` | niaozhuo, meibian, liekou, haozao, gantiao, bianxing (6) | 42 |
 | `jujube_ours` | cracked, dry, insect_damaged, invalid, mold (5) | 42 |
-| `fruitvision` | 5 fruits × {Fresh, Rotten, Formalin-mixed} (15) | 42 |
-| `sapota` | Large, Medium, Small, Spoiled (4) | 42 |
-| `jujube_healthy` | bruised, healthy (2) | 42 |
-| `mango_dhds` | Anthracnose, Bacterial Canker, Healthy, Scab, Stem End Rot (5) | 42 |
+| `jujube` | bianxing, gantiao, haozao, liekou, meibian, niaozhuo (6) | 42 |
 
 Datasets auto-download on first run via `download_data.py`:
 ```bash

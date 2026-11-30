@@ -8,5 +8,4 @@ PyYAML
 matplotlib
 tqdm
 gdown
-huggingface_hub
 ptflops
