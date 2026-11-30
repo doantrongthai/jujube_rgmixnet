@@ -75,6 +75,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--loss", type=str, default="cross_entropy")
     p.add_argument("--only-prefix", type=str, default=None,
                    help="Only evaluate models starting with this prefix (e.g. 'juformer')")
+    p.add_argument("--seeds", type=int, nargs="+", default=None,
+                   help="Optional seed filter (e.g. --seeds 0 or --seeds 1 2 3 4 5)")
     p.add_argument("--min-seeds", type=int, default=5,
                    help="Minimum required seeds to be marked ACCEPTED (default: 5; use 1 for seed-0 ablation)")
     p.add_argument("--reference", type=str, default="juformer",
@@ -160,11 +162,16 @@ def discover_checkpoints(args) -> Dict[str, List[Tuple[int, Tuple[str, str, Opti
                     seed = int(ck.get("seed", 0)) if isinstance(ck, dict) else 0
                 found.setdefault(model_name, {})[seed] = ("zip", str(zp), mem)
 
+    allowed_seeds = set(args.seeds) if args.seeds is not None else None
     out: Dict[str, List[Tuple[int, Tuple[str, str, Optional[str]]]]] = {}
     for m, seed_map in sorted(found.items()):
         if args.only_prefix and not m.startswith(args.only_prefix):
             continue
-        out[m] = sorted(seed_map.items(), key=lambda kv: kv[0])
+        items = sorted(seed_map.items(), key=lambda kv: kv[0])
+        if allowed_seeds is not None:
+            items = [(s, src) for s, src in items if s in allowed_seeds]
+        if items:
+            out[m] = items
     return out
 
 
