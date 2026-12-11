@@ -23,11 +23,11 @@ Core Modules
 Architecture Layout (default 0.50x base: c1=8, c2=16, c3=24, c4=32, c5=48)
 -------------------------------------------------------------------------
 - Stem    (112x112,  8 ch): Conv 3x3 (s=2) -> BN -> ReLU
-- Stage 1 ( 56x56,  16 ch): RGMixBlock (s=2, expand x4, MRDW, DW s=2)
-- Stage 2 ( 28x28,  24 ch): RGMixBlock (s=2, expand x4, MRDW, DW s=2)
+- Stage 1 ( 56x56,  16 ch): Expand 1x1 (8->32) -> MRDW(32) -> DW 3x3 (s=2) -> Project 1x1 (32->16)
+- Stage 2 ( 28x28,  24 ch): Expand 1x1 (16->64) -> MRDW(64) -> DW 3x3 (s=2) -> Project 1x1 (64->24)
 - Stage 3 ( 14x14,  32 ch):
-    * Block 3.1 (s=2, expand x4 ->  96): MRDW -> DW s=2 -> GCM -> Project
-    * Block 3.2 (s=1, expand x4 -> 128): MRDW -> GCM -> Project + DropPath + Skip
+    * Stage 3.1 (s=2): Expand 1x1 (24->96) -> MRDW(96) -> DW 3x3 (s=2) -> GCM(96) -> Project 1x1 (96->32)
+    * Stage 3.2 (s=1): Expand 1x1 (32->128) -> MRDW(128) -> GCM(128) -> Project 1x1 (128->32) + DropPath + Skip
 - Head    (  1x1,   48 ch): Conv 1x1 (32 -> 48) -> BN -> ReLU -> GAP -> Linear(48 -> C)
 
 Backward Compatibility
@@ -369,7 +369,7 @@ class MRDW(nn.Module):
     Deployment mode (after calling ``reparameterize()``):
         y = Act( FusedDW3x3(x) + bias )
 
-    Always invoked with ``stride=1`` inside ``RGMixBlock`` so the Identity BN
+    Always invoked with ``stride=1`` inside each Stage so the Identity BN
     branch is preserved across all stages including stage transitions.
     """
 
@@ -630,11 +630,11 @@ class StarTokenMixer(nn.Module):
 
 
 # ===========================================================================
-# Core Block: RGMixBlock
+# Stage Builder (Standard Inverted Bottleneck scaffold for Stages 1--3)
 # ===========================================================================
 
-class RGMixBlock(nn.Module):
-    """Inverted bottleneck block combining MRDW and optional Stage-3 GCM.
+class StageBlock(nn.Module):
+    """Standard inverted bottleneck stage unit combining MRDW and optional Stage-3 GCM.
 
     Forward flow:
         Expand 1x1 (x4) -> MRDW (s=1) -> [DW 3x3 s=2] -> [GCM] -> Project 1x1
@@ -789,7 +789,7 @@ class RGMixNet(nn.Module):
             self.stem = _cbr(3, c1, k=3, s=2, act_type=act_type)
 
         # Stage 1: 112x112x8 -> 56x56x16 (MRDW only)
-        self.stage1 = RGMixBlock(
+        self.stage1 = StageBlock(
             c1, c2, stride=2,
             expand_ratio=early_expand_ratio,
             use_token=(1 in token_stages),
@@ -798,7 +798,7 @@ class RGMixNet(nn.Module):
         )
 
         # Stage 2: 56x56x16 -> 28x28x24 (MRDW only)
-        s2_first = RGMixBlock(
+        s2_first = StageBlock(
             c2, c3, stride=2,
             expand_ratio=early_expand_ratio,
             use_token=(2 in token_stages),
@@ -810,7 +810,7 @@ class RGMixNet(nn.Module):
         else:
             s2_list = [s2_first]
             for _ in range(stage2_blocks - 1):
-                s2_list.append(RGMixBlock(
+                s2_list.append(StageBlock(
                     c3, c3, stride=1,
                     expand_ratio=early_expand_ratio,
                     use_token=(2 in token_stages),
@@ -824,7 +824,7 @@ class RGMixNet(nn.Module):
         s3a_token = (3 in token_stages)
         s3b_token = (3 in token_stages) or ("3b" in token_stages)
         s3_list = [
-            RGMixBlock(
+            StageBlock(
                 c3, c4, stride=2,
                 use_token=s3a_token,
                 use_se=use_se,
@@ -833,7 +833,7 @@ class RGMixNet(nn.Module):
         ]
         for idx in range(1, stage3_blocks):
             dp = drop_path * (idx / max(stage3_blocks - 1, 1))
-            s3_list.append(RGMixBlock(
+            s3_list.append(StageBlock(
                 c4, c4, stride=1,
                 use_token=s3b_token,
                 use_se=use_se,
@@ -923,7 +923,7 @@ class RGMixNet(nn.Module):
 
 RepDWConv = MRDW
 TinyTokenMixer = GCM
-EdgeJuFormerBlock = RGMixBlock
+EdgeJuFormerBlock = StageBlock
 EdgeJuFormer = RGMixNet
 
 
