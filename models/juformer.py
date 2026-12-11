@@ -1,21 +1,47 @@
-"""
-JuFormer — Ultra-Lightweight Re-parameterized Convolutional Token-Mixing Network
---------------------------------------------------------------------------------
+"""RG-MixNet — Re-parameterized Gated Mixer Network.
 
-Main proposed baseline (`juformer`, width_mult=0.50, 83.9K deploy params, 0.0369 GMACs):
-    - Formerly `juformer_a3` (removed redundant Stage-3 SEBlock because TinyTokenMixer
-      already performs GAP-based channel gating — eliminating double squeezing).
-    - Channels: c1=8, c2=16, c3=24, c4=32, c5=48.
+Ultra-lightweight convolutional architecture (83.9 K deployed parameters,
+60.5 M FLOPs / 0.0302 GMACs, 0.32 MB FP32) for real-time postharvest jujube
+surface defect grading on embedded edge devices.
 
-Built-in Ablation & Proposal Suite (each = 1 exact transformation from 83.9K `juformer`):
-    Group A — Component Ablations (`juformer_a1`, `juformer_a2`, `juformer_a_se`, `juformer_a_gate`, `juformer_a5`)
-    Group B — Stage Placement Ablations (`juformer_p_s2`, `juformer_p_s3b`, `juformer_p_s23`, `juformer_p_all`)
-    Group C — Width & Depth Scaling (`juformer_s`, `juformer_l`, `juformer_d_s2`, `juformer_d_s3`)
-    Group D — 14 Architectural Proposals built on the 83.9K no-SE base (`juformer_x_*`)
+Core Modules
+------------
+1. MRDW (Multi-Branch Re-parameterized Depthwise):
+   - Training: parallel 3x3 DWConv + BN, 1x1 DWConv + BN, and Identity BN (stride=1).
+   - Deployment: analytically fused via ``reparameterize()`` into a single
+     3x3 DWConv + bias with zero inference overhead (max output diff = 0.0).
+   - Always executes at stride=1 before any separate 3x3 stride-2 downsampling
+     layer, preserving the Identity branch across stage-transition blocks.
 
-Usage:
+2. GCM (Gated Conv Mixer):
+   - Placed selectively inside the expanded space of Stage 3 (14x14) blocks:
+     GroupNorm(1) -> 5x5 DWConv (spatial mixing) -> 1x1 Bottleneck MLP
+     (h -> h/2 -> h, channel mixing) -> GAP Channel Gate (Sigmoid).
+   - External SE blocks are omitted (``use_se=False``) to avoid double channel
+     squeezing.
+
+Architecture Layout (default 0.50x base: c1=8, c2=16, c3=24, c4=32, c5=48)
+-------------------------------------------------------------------------
+- Stem    (112x112,  8 ch): Conv 3x3 (s=2) -> BN -> ReLU
+- Stage 1 ( 56x56,  16 ch): RGMixBlock (s=2, expand x4, MRDW, DW s=2)
+- Stage 2 ( 28x28,  24 ch): RGMixBlock (s=2, expand x4, MRDW, DW s=2)
+- Stage 3 ( 14x14,  32 ch):
+    * Block 3.1 (s=2, expand x4 ->  96): MRDW -> DW s=2 -> GCM -> Project
+    * Block 3.2 (s=1, expand x4 -> 128): MRDW -> GCM -> Project + DropPath + Skip
+- Head    (  1x1,   48 ch): Conv 1x1 (32 -> 48) -> BN -> ReLU -> GAP -> Linear(48 -> C)
+
+Backward Compatibility
+----------------------
+All PyTorch module attribute names and existing CLI variant keys (``juformer``,
+``juformer_a*``, ``juformer_p_*``, ``juformer_s/l/d_s3``, ``juformer_x_*``)
+are preserved identically so every archived ``.pth`` checkpoint loads with
+``load_state_dict(..., strict=True)``.
+
+Usage
+-----
+    python train.py --dataset jujube_ours --model rg_mixnet --seed 1 2 3 4 5
     python train.py --dataset jujube_ours --model juformer --seed 1 2 3 4 5
-    python train.py --dataset jujube_ours --model juformer_x_res_ttm --seed 1
+    python train.py --dataset jujube --model rg_mixnet_d3 --seed 1
 """
 
 from __future__ import annotations
@@ -28,70 +54,142 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# ============================================================
-# Registry metadata
-# ============================================================
+# ===========================================================================
+# Registry Metadata
+# ===========================================================================
 
 ARCH_NAME = "juformer"
+ARCH_ALIASES = ["rg_mixnet", "rgmixnet", "RG-MixNet"]
+DEFAULT_VARIANT = "juformer"
 
 MODEL_CONFIGS: Dict[str, Dict] = {
-    # ── Main proposed baseline (83.9K deploy, 0.0369 GMACs, no redundant SE) ─
-    "juformer":    {"input_size": 224, "width_mult": 0.50, "use_se": False, "group": "base",  "note": "Main proposed baseline (83.9K, RepDW + TTM@S3, no SE)"},
-    "juformer_a3": {"input_size": 224, "width_mult": 0.50, "use_se": False, "group": "alias", "note": "Alias identical to main `juformer` (loads kept a3 ckpts)"},
+    # -- Main proposed model: RG-MixNet (83.9K deploy, 60.5M FLOPs, MRDW + GCM@S3, no external SE) --
+    "juformer": {
+        "input_size": 224, "params_M": 0.084, "width_mult": 0.50, "use_se": False,
+        "group": "base", "note": "RG-MixNet base (83.9K deploy, MRDW + GCM@S3, no external SE)",
+    },
+    "rg_mixnet": {
+        "input_size": 224, "params_M": 0.084, "width_mult": 0.50, "use_se": False,
+        "group": "base", "note": "RG-MixNet base (identical to `juformer`, 83.9K deploy)",
+    },
+    "juformer_a3": {
+        "input_size": 224, "params_M": 0.084, "width_mult": 0.50, "use_se": False,
+        "group": "alias", "note": "Alias identical to RG-MixNet base (loads archived a3 checkpoints)",
+    },
 
-    # ── Group A: Component ablations (exact 1-step transformations from 83.9K `juformer`) ─
-    "juformer_a1":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "ablation": "no_repdw", "group": "component", "note": "1-step: -RepDWConv (static 3x3 DWConv)"},
-    "juformer_a2":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "ablation": "no_token", "group": "component", "note": "1-step: -TinyTokenMixer (25.2K; identical to kept a4)"},
-    "juformer_a4":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "ablation": "no_token", "group": "alias",     "note": "Alias identical to `juformer_a2` (loads kept a4 ckpts)"},
-    "juformer_a_se":   {"input_size": 224, "width_mult": 0.50, "use_se": True,                            "group": "component", "note": "1-step: +SEBlock at Stage 3 (85.0K; identical to kept xs)"},
-    "juformer_xs":     {"input_size": 224, "width_mult": 0.50, "use_se": True,                            "group": "alias",     "note": "Alias identical to `juformer_a_se` (loads kept xs ckpts)"},
-    "juformer_a_gate": {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_gate": "none",       "group": "component", "note": "1-step: -TTM channel gate (keep TTM DW+MLP, 57.9K)"},
-    "juformer_a5":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "ablation": "baseline", "group": "component", "note": "Plain Inverted Residual baseline (-RepDW -TTM, 25.5K)"},
+    # -- Group A: Controlled 1-step component ablations --
+    "juformer_a1": {
+        "input_size": 224, "params_M": 0.084, "width_mult": 0.50, "use_se": False,
+        "ablation": "no_repdw", "group": "component",
+        "note": "1-step: -MRDW (static 3x3 DWConv)",
+    },
+    "juformer_a2": {
+        "input_size": 224, "params_M": 0.025, "width_mult": 0.50, "use_se": False,
+        "ablation": "no_token", "group": "component",
+        "note": "1-step: -GCM (CNN-only, 25.2K deploy; identical to a4)",
+    },
+    "juformer_a4": {
+        "input_size": 224, "params_M": 0.025, "width_mult": 0.50, "use_se": False,
+        "ablation": "no_token", "group": "alias",
+        "note": "Alias identical to `juformer_a2` (loads archived a4 checkpoints)",
+    },
+    "juformer_a_se": {
+        "input_size": 224, "params_M": 0.085, "width_mult": 0.50, "use_se": True,
+        "group": "component",
+        "note": "1-step: +External SE at Stage 3 (double gating, 85.0K; identical to xs)",
+    },
+    "juformer_xs": {
+        "input_size": 224, "params_M": 0.085, "width_mult": 0.50, "use_se": True,
+        "group": "alias",
+        "note": "Alias identical to `juformer_a_se` (loads archived xs checkpoints)",
+    },
+    "juformer_a_gate": {
+        "input_size": 224, "params_M": 0.058, "width_mult": 0.50, "use_se": False,
+        "ttm_gate": "none", "group": "component",
+        "note": "1-step: -Channel Gate inside GCM (keep 5x5 DW + MLP, 57.9K)",
+    },
+    "juformer_a5": {
+        "input_size": 224, "params_M": 0.026, "width_mult": 0.50, "use_se": False,
+        "ablation": "baseline", "group": "component",
+        "note": "Plain Inverted Residual baseline (-MRDW -GCM, 25.5K)",
+    },
 
-    # ── Group B: Stage placement ablations (1-step from 83.9K no-SE base) ─
-    "juformer_p_s2":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "token_stages": (2,),      "group": "placement", "note": "1-step: move TTM to Stage 2 only (28x28, 36.6K)"},
-    "juformer_p_s3b": {"input_size": 224, "width_mult": 0.50, "use_se": False, "token_stages": ("3b",),   "group": "placement", "note": "1-step: TTM only at last block of Stage 3 (62.8K)"},
-    "juformer_p_s23": {"input_size": 224, "width_mult": 0.50, "use_se": False, "token_stages": (2, 3),    "group": "placement", "note": "1-step: add TTM to Stage 2 + Stage 3 (94.2K)"},
-    "juformer_p_all": {"input_size": 224, "width_mult": 0.50, "use_se": False, "token_stages": (1, 2, 3), "group": "placement", "note": "1-step: TTM at all stages (56x56, 28x28, 14x14, 97.3K)"},
+    # -- Group B: Controlled 1-step GCM stage-placement ablations --
+    "juformer_p_s2": {
+        "input_size": 224, "params_M": 0.036, "width_mult": 0.50, "use_se": False,
+        "token_stages": (2,), "group": "placement",
+        "note": "1-step: move GCM to Stage 2 only (28x28, 35.5K)",
+    },
+    "juformer_p_s3b": {
+        "input_size": 224, "params_M": 0.062, "width_mult": 0.50, "use_se": False,
+        "token_stages": ("3b",), "group": "placement",
+        "note": "1-step: GCM in Stage 3.2 only (62.2K)",
+    },
+    "juformer_p_s23": {
+        "input_size": 224, "params_M": 0.094, "width_mult": 0.50, "use_se": False,
+        "token_stages": (2, 3), "group": "placement",
+        "note": "1-step: add GCM to Stage 2 + Stage 3 (94.2K)",
+    },
+    "juformer_p_all": {
+        "input_size": 224, "params_M": 0.097, "width_mult": 0.50, "use_se": False,
+        "token_stages": (1, 2, 3), "group": "placement",
+        "note": "1-step: GCM at all stages (56x56, 28x28, 14x14, 97.3K)",
+    },
 
-    # ── Group C: Width & depth scaling (1-step from 83.9K no-SE base) ─────
-    "juformer_s":    {"input_size": 224, "width_mult": 0.75, "use_se": False,                   "group": "scale", "note": "1-step: 1.5x width (no SE, 168.1K deploy)"},
-    "juformer_l":    {"input_size": 224, "width_mult": 1.00, "use_se": False,                   "group": "scale", "note": "1-step: 2.0x width (no SE, 272.4K deploy)"},
-    "juformer_d_s2": {"input_size": 224, "width_mult": 0.50, "use_se": False, "stage2_blocks": 2, "group": "scale", "note": "1-step: deeper Stage 2 (2 blocks at 28x28)"},
-    "juformer_d_s3": {"input_size": 224, "width_mult": 0.50, "use_se": False, "stage3_blocks": 3, "group": "scale", "note": "1-step: deeper Stage 3 (3 blocks at 14x14)"},
+    # -- Group C: Width and depth scaling --
+    "juformer_s": {
+        "input_size": 224, "params_M": 0.168, "width_mult": 0.75, "use_se": False,
+        "group": "scale", "note": "1-step: 0.75x width (167.5K deploy)",
+    },
+    "juformer_l": {
+        "input_size": 224, "params_M": 0.272, "width_mult": 1.00, "use_se": False,
+        "group": "scale", "note": "1-step: 1.00x width (272.4K deploy)",
+    },
+    "juformer_d_s2": {
+        "input_size": 224, "params_M": 0.095, "width_mult": 0.50, "use_se": False,
+        "stage2_blocks": 2, "group": "scale",
+        "note": "1-step: deeper Stage 2 (2 blocks at 28x28)",
+    },
+    "juformer_d_s3": {
+        "input_size": 224, "params_M": 0.131, "width_mult": 0.50, "use_se": False,
+        "stage3_blocks": 3, "group": "scale",
+        "note": "RG-MixNet-D3: deeper Stage 3 (3 blocks at 14x14, 130.7K deploy)",
+    },
+    "rg_mixnet_d3": {
+        "input_size": 224, "params_M": 0.131, "width_mult": 0.50, "use_se": False,
+        "stage3_blocks": 3, "group": "scale",
+        "note": "RG-MixNet-D3 (identical to `juformer_d_s3`, 130.7K deploy)",
+    },
 
-    # ── Group D: 14 Architectural proposals built on NEW 83.9K no-SE base ─
-    "juformer_x_res_ttm":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_residual": True,       "group": "proposal", "note": "83.9K + residual skip inside TinyTokenMixer"},
-    "juformer_x_ms_ttm":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_dw_type": "rep_ms5",   "group": "proposal", "note": "83.9K + re-param 5x5+3x3 DWConv in TTM (0 deploy overhead)"},
-    "juformer_x_rep_ttm":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_dw_type": "rep_full5", "group": "proposal", "note": "83.9K + full RepDW5x5 in TTM (0 deploy overhead)"},
-    "juformer_x_sp_gate":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_gate": "spatial",      "group": "proposal", "note": "83.9K -> Spatial Gate in TTM (60.6K deploy)"},
-    "juformer_x_star_ttm": {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_type": "star",         "group": "proposal", "note": "83.9K -> Star-operation token mixer (71.0K deploy)"},
-    "juformer_x_spatial":  {"input_size": 224, "width_mult": 0.50, "use_se": True,  "attn_type": "spatial",     "group": "proposal", "note": "83.9K + 7x7 spatial attention only at Stage 3 (no SE)"},
-    "juformer_x_ca":       {"input_size": 224, "width_mult": 0.50, "use_se": True,  "attn_type": "ca",          "group": "proposal", "note": "83.9K + Coordinate Attention at Stage 3"},
-    "juformer_x_silu":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "act_type": "silu",         "group": "proposal", "note": "83.9K + SiLU activation in CNN path"},
-    "juformer_x_avgmax":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "pool_type": "avgmax",      "group": "proposal", "note": "83.9K + Dual Avg+Max pooling head"},
-    "juformer_x_gem":      {"input_size": 224, "width_mult": 0.50, "use_se": False, "pool_type": "gem",         "group": "proposal", "note": "83.9K + Learnable GeM pooling head (+1 param)"},
-    "juformer_x_mshead":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "multi_scale_head": True,   "group": "proposal", "note": "83.9K + Multi-scale head (Stage 2 + Stage 3)"},
-    "juformer_x_drop":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "head_dropout": 0.2,        "group": "proposal", "note": "83.9K + Classifier dropout p=0.2"},
-    "juformer_x_stem_ms":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "stem_type": "deep",        "group": "proposal", "note": "83.9K + 2-layer enhanced stem"},
-    "juformer_x_expand6":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "early_expand_ratio": 6,    "group": "proposal", "note": "83.9K + Expand ratio 6 in Stage 1/2"},
+    # -- Group D: Extended exploration variants (built on 83.9K base) --
+    "juformer_x_res_ttm":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_residual": True,       "group": "proposal", "note": "Base + residual skip inside GCM"},
+    "juformer_x_ms_ttm":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_dw_type": "rep_ms5",   "group": "proposal", "note": "Base + re-param 5x5+3x3 DWConv in GCM"},
+    "juformer_x_rep_ttm":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_dw_type": "rep_full5", "group": "proposal", "note": "Base + full RepDW5x5 in GCM"},
+    "juformer_x_sp_gate":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_gate": "spatial",      "group": "proposal", "note": "Base -> Spatial Gate in GCM (60.6K)"},
+    "juformer_x_star_ttm": {"input_size": 224, "width_mult": 0.50, "use_se": False, "ttm_type": "star",         "group": "proposal", "note": "Base -> Star-operation mixer (71.0K)"},
+    "juformer_x_spatial":  {"input_size": 224, "width_mult": 0.50, "use_se": True,  "attn_type": "spatial",     "group": "proposal", "note": "Base + 7x7 spatial attention at Stage 3"},
+    "juformer_x_ca":       {"input_size": 224, "width_mult": 0.50, "use_se": True,  "attn_type": "ca",          "group": "proposal", "note": "Base + Coordinate Attention at Stage 3"},
+    "juformer_x_silu":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "act_type": "silu",         "group": "proposal", "note": "Base + SiLU activation in CNN path"},
+    "juformer_x_avgmax":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "pool_type": "avgmax",      "group": "proposal", "note": "Base + Dual Avg+Max pooling head"},
+    "juformer_x_gem":      {"input_size": 224, "width_mult": 0.50, "use_se": False, "pool_type": "gem",         "group": "proposal", "note": "Base + Learnable GeM pooling head"},
+    "juformer_x_mshead":   {"input_size": 224, "width_mult": 0.50, "use_se": False, "multi_scale_head": True,   "group": "proposal", "note": "Base + Multi-scale head (Stage 2 + Stage 3)"},
+    "juformer_x_drop":     {"input_size": 224, "width_mult": 0.50, "use_se": False, "head_dropout": 0.2,        "group": "proposal", "note": "Base + Classifier dropout p=0.2"},
+    "juformer_x_stem_ms":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "stem_type": "deep",        "group": "proposal", "note": "Base + 2-layer enhanced stem"},
+    "juformer_x_expand6":  {"input_size": 224, "width_mult": 0.50, "use_se": False, "early_expand_ratio": 6,    "group": "proposal", "note": "Base + Expand ratio 6 in Stage 1/2"},
 }
-
-DEFAULT_VARIANT = "juformer"
 
 
 def list_ablation_groups() -> Dict[str, List[str]]:
     """Return variant names grouped by experiment purpose."""
     groups: Dict[str, List[str]] = {}
     for name, cfg in MODEL_CONFIGS.items():
-        g = cfg.get("group", "other")
-        groups.setdefault(g, []).append(name)
+        groups.setdefault(cfg.get("group", "other"), []).append(name)
     return groups
 
 
-# ============================================================
-# Utility
-# ============================================================
+# ===========================================================================
+# Common Helpers
+# ===========================================================================
 
 def _round_ch(c: float, divisor: int = 8) -> int:
     return int(math.ceil(c / divisor) * divisor)
@@ -105,44 +203,43 @@ def _make_act(act_type: str = "relu") -> nn.Module:
     return nn.ReLU(inplace=True)
 
 
-def _cbr(in_ch: int, out_ch: int, k: int = 1, s: int = 1, g: int = 1,
-         act_type: str = "relu") -> nn.Sequential:
+def _cbr(
+    in_ch: int,
+    out_ch: int,
+    k: int = 1,
+    s: int = 1,
+    g: int = 1,
+    act_type: str = "relu",
+) -> nn.Sequential:
+    """Standard Conv-BatchNorm-Activation block."""
     return nn.Sequential(
         nn.Conv2d(
-            in_ch,
-            out_ch,
-            kernel_size=k,
-            stride=s,
-            padding=k // 2,
-            groups=g,
-            bias=False,
+            in_ch, out_ch, kernel_size=k, stride=s,
+            padding=k // 2, groups=g, bias=False,
         ),
         nn.BatchNorm2d(out_ch),
         _make_act(act_type),
     )
 
 
-# ============================================================
-# Deterministic GAP helper & Pooling heads
-# ============================================================
-
 class _GAPFull(nn.Module):
-    """Global Average Pool → (B, C, 1, 1) — deterministic."""
+    """Deterministic Global Average Pool -> (B, C, 1, 1)."""
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x.mean(dim=[2, 3], keepdim=True)
 
 
 class AvgMaxPool2d(nn.Module):
-    """Dual Global Average + Global Max pooling → (B, 2C, 1, 1)."""
+    """Dual Global Average + Global Max pooling -> (B, 2C, 1, 1)."""
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        avg_p = x.mean(dim=[2, 3], keepdim=True)
-        max_p = x.amax(dim=[2, 3], keepdim=True)
-        return torch.cat([avg_p, max_p], dim=1)
+        return torch.cat([x.mean(dim=[2, 3], keepdim=True), x.amax(dim=[2, 3], keepdim=True)], dim=1)
 
 
 class GeMPool2d(nn.Module):
-    """Generalized Mean Pooling (learnable exponent p, +1 parameter)."""
-    def __init__(self, p: float = 3.0, eps: float = 1e-6):
+    """Generalized Mean Pooling (learnable exponent p)."""
+
+    def __init__(self, p: float = 3.0, eps: float = 1e-6) -> None:
         super().__init__()
         self.p = nn.Parameter(torch.ones(1) * p)
         self.eps = eps
@@ -152,12 +249,10 @@ class GeMPool2d(nn.Module):
         return x.clamp(min=self.eps).pow(p).mean(dim=[2, 3], keepdim=True).pow(1.0 / p)
 
 
-# ============================================================
-# DropPath
-# ============================================================
-
 class DropPath(nn.Module):
-    def __init__(self, p: float = 0.0):
+    """Stochastic depth per sample."""
+
+    def __init__(self, p: float = 0.0) -> None:
         super().__init__()
         self.p = p
 
@@ -170,14 +265,14 @@ class DropPath(nn.Module):
         return x * mask / keep
 
 
-# ============================================================
-# Attention Blocks: SE (default), Coordinate Attention, CBAM-lite
-# ============================================================
+# ===========================================================================
+# Optional Attention Blocks (used only by ablations / exploration variants)
+# ===========================================================================
 
 class SEBlock(nn.Module):
-    """Squeeze-and-Excitation channel recalibration (reduction=4)."""
+    """External Squeeze-and-Excitation block (used in ablation `juformer_a_se`)."""
 
-    def __init__(self, channels: int, reduction: int = 4, act_type: str = "relu"):
+    def __init__(self, channels: int, reduction: int = 4, act_type: str = "relu") -> None:
         super().__init__()
         hidden = max(channels // reduction, 8)
         self.gap = _GAPFull()
@@ -186,16 +281,14 @@ class SEBlock(nn.Module):
         self.fc2 = nn.Conv2d(hidden, channels, 1, bias=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w = self.gap(x)
-        w = self.act(self.fc1(w))
-        w = torch.sigmoid(self.fc2(w))
+        w = torch.sigmoid(self.fc2(self.act(self.fc1(self.gap(x)))))
         return x * w
 
 
 class CoordAttBlock(nn.Module):
-    """Coordinate Attention (Hou et al., CVPR 2021) — preserves H/W defect location."""
+    """Coordinate Attention (used only in exploration variant `juformer_x_ca`)."""
 
-    def __init__(self, channels: int, reduction: int = 4):
+    def __init__(self, channels: int, reduction: int = 4) -> None:
         super().__init__()
         mid = max(channels // reduction, 8)
         self.conv1 = nn.Conv2d(channels, mid, kernel_size=1, bias=False)
@@ -205,36 +298,32 @@ class CoordAttBlock(nn.Module):
         self.conv_w = nn.Conv2d(mid, channels, kernel_size=1, bias=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        b, c, h, w = x.shape
-        x_h = x.mean(dim=3, keepdim=True)                    # (B, C, H, 1)
-        x_w = x.mean(dim=2, keepdim=True).permute(0, 1, 3, 2)  # (B, C, W, 1)
-        y = torch.cat([x_h, x_w], dim=2)                    # (B, C, H+W, 1)
-        y = self.act(self.bn1(self.conv1(y)))
+        _, _, h, w = x.shape
+        x_h = x.mean(dim=3, keepdim=True)
+        x_w = x.mean(dim=2, keepdim=True).permute(0, 1, 3, 2)
+        y = self.act(self.bn1(self.conv1(torch.cat([x_h, x_w], dim=2))))
         y_h, y_w = torch.split(y, [h, w], dim=2)
         y_w = y_w.permute(0, 1, 3, 2)
-        a_h = torch.sigmoid(self.conv_h(y_h))
-        a_w = torch.sigmoid(self.conv_w(y_w))
-        return x * a_h * a_w
+        return x * torch.sigmoid(self.conv_h(y_h)) * torch.sigmoid(self.conv_w(y_w))
 
 
 class SpatialAttnBlock(nn.Module):
-    """Pure 7x7 spatial attention (avg+max across channels) — no redundant SE."""
+    """7x7 Spatial Attention (used only in exploration variant `juformer_x_spatial`)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.spatial = nn.Conv2d(2, 1, kernel_size=7, padding=3, bias=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         avg_out = x.mean(dim=1, keepdim=True)
         max_out = x.amax(dim=1, keepdim=True)
-        sp_w = torch.sigmoid(self.spatial(torch.cat([avg_out, max_out], dim=1)))
-        return x * sp_w
+        return x * torch.sigmoid(self.spatial(torch.cat([avg_out, max_out], dim=1)))
 
 
 class CBAMLiteBlock(nn.Module):
-    """SE channel attention + 7x7 spatial attention for localized surface defects."""
+    """SE + 7x7 Spatial Attention."""
 
-    def __init__(self, channels: int, reduction: int = 4, act_type: str = "relu"):
+    def __init__(self, channels: int, reduction: int = 4, act_type: str = "relu") -> None:
         super().__init__()
         self.se = SEBlock(channels, reduction=reduction, act_type=act_type)
         self.spatial = nn.Conv2d(2, 1, kernel_size=7, padding=3, bias=True)
@@ -243,56 +332,61 @@ class CBAMLiteBlock(nn.Module):
         x = self.se(x)
         avg_out = x.mean(dim=1, keepdim=True)
         max_out = x.amax(dim=1, keepdim=True)
-        sp_w = torch.sigmoid(self.spatial(torch.cat([avg_out, max_out], dim=1)))
-        return x * sp_w
+        return x * torch.sigmoid(self.spatial(torch.cat([avg_out, max_out], dim=1)))
 
 
-# ============================================================
-# RepDWConv — RepVGG-style depthwise conv (3x3 and 5x5 variants)
-# ============================================================
+# ===========================================================================
+# Module 1: MRDW — Multi-Branch Re-parameterized Depthwise
+# ===========================================================================
 
 class _KernelProxy:
-    """Minimal Conv2d proxy for BN fusion."""
-    def __init__(self, weight, stride, padding, groups):
+    """Minimal weight container used when fusing padded 1x1 kernels with BN."""
+
+    def __init__(self, weight: torch.Tensor, stride: int, padding: int, groups: int) -> None:
         self.weight = weight
         self.stride = stride
         self.padding = padding
         self.groups = groups
 
 
-def _fuse_conv_bn_weights(weight: torch.Tensor, bn: nn.BatchNorm2d) -> Tuple[torch.Tensor, torch.Tensor]:
+def _fuse_conv_bn_weights(
+    weight: torch.Tensor, bn: nn.BatchNorm2d
+) -> Tuple[torch.Tensor, torch.Tensor]:
     mean, var, gamma, beta, eps = (
         bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps
     )
     std = (var + eps).sqrt()
-    t = (gamma / std).reshape(-1, 1, 1, 1)
-    return weight * t, beta - mean * gamma / std
+    scale = (gamma / std).reshape(-1, 1, 1, 1)
+    return weight * scale, beta - mean * gamma / std
 
 
-class RepDWConv(nn.Module):
+class MRDW(nn.Module):
+    """Module 1: Multi-Branch Re-parameterized Depthwise (MRDW).
+
+    Training mode:
+        y = Act( BN3(DW3x3(x)) + BN1(DW1x1(x)) + BN_id(x) )   [when stride=1]
+
+    Deployment mode (after calling ``reparameterize()``):
+        y = Act( FusedDW3x3(x) + bias )
+
+    Always invoked with ``stride=1`` inside ``RGMixBlock`` so the Identity BN
+    branch is preserved across all stages including stage transitions.
     """
-    RepVGG-style 3×3 Depthwise Conv for zero-overhead edge deployment.
 
-    Train mode: parallel 3×3 DWConv + 1×1 DWConv + Identity BN (when stride=1).
-    Deploy mode: call `reparameterize()` to analytically fuse into 1 single 3×3 DWConv + bias.
-    """
-
-    def __init__(self, channels: int, stride: int = 1, act_type: str = "relu"):
+    def __init__(self, channels: int, stride: int = 1, act_type: str = "relu") -> None:
         super().__init__()
         self.channels = channels
         self.stride = stride
 
         self.dw3 = nn.Conv2d(
-            channels, channels, 3,
-            stride=stride, padding=1,
-            groups=channels, bias=False,
+            channels, channels, kernel_size=3,
+            stride=stride, padding=1, groups=channels, bias=False,
         )
         self.bn3 = nn.BatchNorm2d(channels)
 
         self.dw1 = nn.Conv2d(
-            channels, channels, 1,
-            stride=stride, padding=0,
-            groups=channels, bias=False,
+            channels, channels, kernel_size=1,
+            stride=stride, padding=0, groups=channels, bias=False,
         )
         self.bn1 = nn.BatchNorm2d(channels)
 
@@ -309,7 +403,7 @@ class RepDWConv(nn.Module):
         return self.act(out)
 
     def reparameterize(self) -> None:
-        """Fuse all branches into a single 3×3 DWConv + bias."""
+        """Analytically fuse all branches into a single 3x3 depthwise conv + bias."""
         if self._fused is not None:
             return
 
@@ -321,9 +415,8 @@ class RepDWConv(nn.Module):
         fused_b = b3 + b1 + bid
 
         fused = nn.Conv2d(
-            self.channels, self.channels, 3,
-            stride=self.stride, padding=1,
-            groups=self.channels, bias=True,
+            self.channels, self.channels, kernel_size=3,
+            stride=self.stride, padding=1, groups=self.channels, bias=True,
         ).to(device=fused_k.device, dtype=fused_k.dtype)
         fused.weight.data.copy_(fused_k)
         fused.bias.data.copy_(fused_b)
@@ -335,38 +428,32 @@ class RepDWConv(nn.Module):
             del self.bn_id
             self.bn_id = None
 
-    def _fuse_branch(self, conv, bn):
+    def _fuse_branch(self, conv, bn: nn.BatchNorm2d) -> Tuple[torch.Tensor, torch.Tensor]:
         return _fuse_conv_bn_weights(conv.weight, bn)
 
-    def _fuse_1x1(self, conv, bn):
+    def _fuse_1x1(self, conv: nn.Conv2d, bn: nn.BatchNorm2d) -> Tuple[torch.Tensor, torch.Tensor]:
         k3 = F.pad(conv.weight, [1, 1, 1, 1])
-        return self._fuse_branch(
-            _KernelProxy(k3, conv.stride, conv.padding, conv.groups), bn
-        )
+        return self._fuse_branch(_KernelProxy(k3, conv.stride, conv.padding, conv.groups), bn)
 
-    def _fuse_identity(self):
+    def _fuse_identity(self) -> Tuple[torch.Tensor, torch.Tensor]:
         if self.bn_id is None:
-            dev = self.dw3.weight.device if hasattr(self, "dw3") else self._fused.weight.device
-            dtype = self.dw3.weight.dtype if hasattr(self, "dw3") else self._fused.weight.dtype
+            ref = self.dw3.weight if hasattr(self, "dw3") else self._fused.weight
             return (
-                torch.zeros(self.channels, 1, 3, 3, device=dev, dtype=dtype),
-                torch.zeros(self.channels, device=dev, dtype=dtype),
+                torch.zeros(self.channels, 1, 3, 3, device=ref.device, dtype=ref.dtype),
+                torch.zeros(self.channels, device=ref.device, dtype=ref.dtype),
             )
-        k = torch.zeros(self.channels, 1, 3, 3, device=self.bn_id.weight.device, dtype=self.bn_id.weight.dtype)
+        k = torch.zeros(
+            self.channels, 1, 3, 3,
+            device=self.bn_id.weight.device, dtype=self.bn_id.weight.dtype,
+        )
         k[:, 0, 1, 1] = 1.0
         return _fuse_conv_bn_weights(k, self.bn_id)
 
 
 class RepDWConv5x5(nn.Module):
-    """
-    Re-parameterizable 5×5 Depthwise Conv for TinyTokenMixer (zero deploy overhead).
+    """Re-parameterizable 5x5 depthwise conv (used only in exploration variants)."""
 
-    Modes:
-      - `full=False` (multi-scale): 5×5 DW + 3×3 DW → fuses into 1 single 5×5 DWConv
-      - `full=True`  (full rep):    5×5 DW + 3×3 DW + 1×1 DW + Identity → fuses into 1 single 5×5 DWConv
-    """
-
-    def __init__(self, channels: int, full: bool = True):
+    def __init__(self, channels: int, full: bool = True) -> None:
         super().__init__()
         self.channels = channels
         self.full = full
@@ -398,8 +485,7 @@ class RepDWConv5x5(nn.Module):
             return
         k5, b5 = _fuse_conv_bn_weights(self.dw5.weight, self.bn5)
         k3, b3 = _fuse_conv_bn_weights(F.pad(self.dw3.weight, [1, 1, 1, 1]), self.bn3)
-        fused_k = k5 + k3
-        fused_b = b5 + b3
+        fused_k, fused_b = k5 + k3, b5 + b3
         if self.full:
             k1, b1 = _fuse_conv_bn_weights(F.pad(self.dw1.weight, [2, 2, 2, 2]), self.bn1)
             kid = torch.zeros_like(fused_k)
@@ -423,9 +509,9 @@ class RepDWConv5x5(nn.Module):
 
 
 class _StaticDWConv(nn.Module):
-    """Ablation A1/A5: static 3×3 DWConv without multi-branch re-parameterization."""
+    """Ablation A1/A5 replacement: static 3x3 DWConv without multi-branch fusion."""
 
-    def __init__(self, channels: int, stride: int = 1, act_type: str = "relu"):
+    def __init__(self, channels: int, stride: int = 1, act_type: str = "relu") -> None:
         super().__init__()
         self.dw = _cbr(channels, channels, k=3, s=stride, g=channels, act_type=act_type)
 
@@ -433,12 +519,21 @@ class _StaticDWConv(nn.Module):
         return self.dw(x)
 
 
-# ============================================================
-# TinyTokenMixer & StarTokenMixer
-# ============================================================
+# ===========================================================================
+# Module 2: GCM — Gated Conv Mixer
+# ===========================================================================
 
-class TinyTokenMixer(nn.Module):
-    """MetaFormer-style lightweight convolutional token mixer."""
+class GCM(nn.Module):
+    """Module 2: Gated Conv Mixer (GCM).
+
+    Performs decoupled spatial mixing and bottleneck channel mixing followed by
+    a channel gate inside the expanded representation space of Stage 3 (14x14):
+
+        1. GroupNorm(1, h)
+        2. Spatial Mixing : 5x5 DWConv -> BN -> GELU
+        3. Channel Mixing : 1x1 Conv (h -> h/2) -> BN -> GELU -> 1x1 Conv (h/2 -> h) -> BN
+        4. Channel Gate   : U * Sigmoid(Conv1x1(h/2 -> h) <- GELU <- Conv1x1(h -> h/2) <- GAP(U))
+    """
 
     def __init__(
         self,
@@ -447,7 +542,7 @@ class TinyTokenMixer(nn.Module):
         dw_type: str = "plain",      # "plain" | "rep_ms5" | "rep_full5"
         gate_type: str = "channel",  # "channel" | "spatial" | "none"
         use_residual: bool = False,
-    ):
+    ) -> None:
         super().__init__()
         hidden = max(channels // 2, 8)
         self.dw_type = dw_type
@@ -457,8 +552,8 @@ class TinyTokenMixer(nn.Module):
         self.norm = nn.GroupNorm(1, channels)
 
         if dw_type == "rep_ms5":
-            self.dwconv = RepDWConv5x5(channels, full=False)
-            self.dwbn = nn.Identity()
+            self.dwconv: nn.Module = RepDWConv5x5(channels, full=False)
+            self.dwbn: nn.Module = nn.Identity()
         elif dw_type == "rep_full5":
             self.dwconv = RepDWConv5x5(channels, full=True)
             self.dwbn = nn.Identity()
@@ -485,7 +580,6 @@ class TinyTokenMixer(nn.Module):
                 nn.Sigmoid(),
             )
         elif gate_type == "spatial":
-            # Lightweight spatial gate: keeps defect coordinates (H, W) intact
             self.gate = nn.Sequential(
                 nn.Conv2d(channels, channels, 3, padding=1, groups=channels, bias=False),
                 nn.BatchNorm2d(channels),
@@ -498,10 +592,8 @@ class TinyTokenMixer(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         residual = x
         x = self.norm(x)
-        x = self.dwbn(self.dwconv(x))
-        x = self.act(x)
-        x = self.pw1bn(self.pw1(x))
-        x = self.act(x)
+        x = self.act(self.dwbn(self.dwconv(x)))
+        x = self.act(self.pw1bn(self.pw1(x)))
         x = self.pw2bn(self.pw2(x))
         if self.gate is not None:
             x = x * self.gate(x)
@@ -511,9 +603,9 @@ class TinyTokenMixer(nn.Module):
 
 
 class StarTokenMixer(nn.Module):
-    """Star-operation lightweight token mixer (implicit high-dim feature interaction)."""
+    """Star-operation mixer (used only in exploration variant `juformer_x_star_ttm`)."""
 
-    def __init__(self, channels: int, kernel_size: int = 5):
+    def __init__(self, channels: int, kernel_size: int = 5) -> None:
         super().__init__()
         hidden = max(channels // 2, 8)
         self.norm = nn.GroupNorm(1, channels)
@@ -534,15 +626,21 @@ class StarTokenMixer(nn.Module):
         residual = x
         h = self.dwbn(self.dwconv(self.norm(x)))
         out = self.act(self.bn1(self.f1(h))) * self.bn2(self.f2(h))
-        out = self.proj_bn(self.proj(out))
-        return out + residual
+        return self.proj_bn(self.proj(out)) + residual
 
 
-# ============================================================
-# Hybrid Block
-# ============================================================
+# ===========================================================================
+# Core Block: RGMixBlock
+# ===========================================================================
 
-class EdgeJuFormerBlock(nn.Module):
+class RGMixBlock(nn.Module):
+    """Inverted bottleneck block combining MRDW and optional Stage-3 GCM.
+
+    Forward flow:
+        Expand 1x1 (x4) -> MRDW (s=1) -> [DW 3x3 s=2] -> [GCM] -> Project 1x1
+        -> [DropPath + Residual Skip when stride=1 and in_ch == out_ch]
+    """
+
     def __init__(
         self,
         in_ch: int,
@@ -560,31 +658,34 @@ class EdgeJuFormerBlock(nn.Module):
         ttm_dw_type: str = "plain",
         ttm_gate: str = "channel",
         ttm_residual: bool = False,
-    ):
+    ) -> None:
         super().__init__()
         hidden = in_ch * expand_ratio
         self.use_res = (stride == 1 and in_ch == out_ch)
 
         self.expand = _cbr(in_ch, hidden, k=1, act_type=act_type)
 
+        # Module 1: MRDW (always stride=1 to preserve Identity branch)
         use_static_dw = ablation_mode in ("no_repdw", "baseline")
         if use_static_dw:
             self.dynamic_dw: nn.Module = _StaticDWConv(hidden, stride=1, act_type=act_type)
         else:
-            self.dynamic_dw = RepDWConv(hidden, stride=1, act_type=act_type)
+            self.dynamic_dw = MRDW(hidden, stride=1, act_type=act_type)
 
+        # Separate depthwise downsampling when stride == 2
         if stride == 2:
             self.downsample: nn.Module = _cbr(hidden, hidden, k=3, s=2, g=hidden, act_type=act_type)
         else:
             self.downsample = nn.Identity()
 
+        # Module 2: GCM (enabled selectively at Stage 3)
         disable_token = ablation_mode in ("no_token", "cnn_only", "baseline")
         if not use_token or disable_token:
             self.token: nn.Module = nn.Identity()
         elif ttm_type == "star":
             self.token = StarTokenMixer(hidden, kernel_size=ttm_kernel)
         else:
-            self.token = TinyTokenMixer(
+            self.token = GCM(
                 hidden,
                 kernel_size=ttm_kernel,
                 dw_type=ttm_dw_type,
@@ -597,6 +698,7 @@ class EdgeJuFormerBlock(nn.Module):
             nn.BatchNorm2d(out_ch),
         )
 
+        # External attention disabled by default (`use_se=False`) to avoid double squeezing
         disable_se = ablation_mode in ("no_se", "cnn_only", "baseline")
         if not use_se or disable_se:
             self.se: nn.Module = nn.Identity()
@@ -624,11 +726,13 @@ class EdgeJuFormerBlock(nn.Module):
         return x
 
 
-# ============================================================
-# Model
-# ============================================================
+# ===========================================================================
+# Full Network: RGMixNet
+# ===========================================================================
 
-class EdgeJuFormer(nn.Module):
+class RGMixNet(nn.Module):
+    """RG-MixNet: Re-parameterized Gated Mixer Network."""
+
     def __init__(
         self,
         num_classes: int = 5,
@@ -652,7 +756,7 @@ class EdgeJuFormer(nn.Module):
         multi_scale_head: bool = False,
         head_dropout: float = 0.0,
         stem_type: str = "standard",
-    ):
+    ) -> None:
         super().__init__()
         self.multi_scale_head = multi_scale_head
         self.head_dropout_p = head_dropout
@@ -672,20 +776,20 @@ class EdgeJuFormer(nn.Module):
             ttm_residual=ttm_residual,
         )
 
-        # Stem
+        # Stem: 224x224x3 -> 112x112x8 (at width_mult=0.50)
         if stem_type == "deep":
             self.stem: nn.Module = nn.Sequential(
                 nn.Conv2d(3, c1, kernel_size=3, stride=2, padding=1, bias=False),
                 nn.BatchNorm2d(c1),
                 _make_act(act_type),
-                RepDWConv(c1, stride=1, act_type=act_type),
+                MRDW(c1, stride=1, act_type=act_type),
                 _cbr(c1, c1, k=1, s=1, act_type=act_type),
             )
         else:
             self.stem = _cbr(3, c1, k=3, s=2, act_type=act_type)
 
-        # Stage 1 (56×56)
-        self.stage1 = EdgeJuFormerBlock(
+        # Stage 1: 112x112x8 -> 56x56x16 (MRDW only)
+        self.stage1 = RGMixBlock(
             c1, c2, stride=2,
             expand_ratio=early_expand_ratio,
             use_token=(1 in token_stages),
@@ -693,8 +797,8 @@ class EdgeJuFormer(nn.Module):
             **blk_kw,
         )
 
-        # Stage 2 (28×28) — keep single block unwrapped when stage2_blocks==1 for exact checkpoint compatibility
-        s2_first = EdgeJuFormerBlock(
+        # Stage 2: 56x56x16 -> 28x28x24 (MRDW only)
+        s2_first = RGMixBlock(
             c2, c3, stride=2,
             expand_ratio=early_expand_ratio,
             use_token=(2 in token_stages),
@@ -706,7 +810,7 @@ class EdgeJuFormer(nn.Module):
         else:
             s2_list = [s2_first]
             for _ in range(stage2_blocks - 1):
-                s2_list.append(EdgeJuFormerBlock(
+                s2_list.append(RGMixBlock(
                     c3, c3, stride=1,
                     expand_ratio=early_expand_ratio,
                     use_token=(2 in token_stages),
@@ -716,11 +820,11 @@ class EdgeJuFormer(nn.Module):
                 ))
             self.stage2 = nn.Sequential(*s2_list)
 
-        # Stage 3 (14×14)
+        # Stage 3: 28x28x24 -> 14x14x32 (MRDW + GCM)
         s3a_token = (3 in token_stages)
         s3b_token = (3 in token_stages) or ("3b" in token_stages)
         s3_list = [
-            EdgeJuFormerBlock(
+            RGMixBlock(
                 c3, c4, stride=2,
                 use_token=s3a_token,
                 use_se=use_se,
@@ -729,7 +833,7 @@ class EdgeJuFormer(nn.Module):
         ]
         for idx in range(1, stage3_blocks):
             dp = drop_path * (idx / max(stage3_blocks - 1, 1))
-            s3_list.append(EdgeJuFormerBlock(
+            s3_list.append(RGMixBlock(
                 c4, c4, stride=1,
                 use_token=s3b_token,
                 use_se=use_se,
@@ -738,7 +842,7 @@ class EdgeJuFormer(nn.Module):
             ))
         self.stage3 = nn.Sequential(*s3_list)
 
-        # Head & Pooling
+        # Classification Head: 14x14x32 -> 14x14x48 -> GAP -> Linear(48 -> C)
         self.head = _cbr(c4, c5, k=1, act_type=act_type)
 
         if multi_scale_head:
@@ -788,13 +892,12 @@ class EdgeJuFormer(nn.Module):
             feat = torch.cat([h3, h2], dim=1)
         else:
             feat = self.pool(h).flatten(1)
-        feat = self.head_drop(feat)
-        return self.classifier(feat)
+        return self.classifier(self.head_drop(feat))
 
     def reparameterize(self) -> None:
-        """Fuse all RepDWConv and RepDWConv5x5 modules into single deployable convolutions."""
+        """Fuse all MRDW (and optional RepDWConv5x5) blocks for zero-overhead deployment."""
         for m in self.modules():
-            if isinstance(m, (RepDWConv, RepDWConv5x5)):
+            if isinstance(m, (MRDW, RepDWConv5x5)):
                 m.reparameterize()
 
     def count_parameters(self) -> int:
@@ -811,43 +914,62 @@ class EdgeJuFormer(nn.Module):
 
     def __repr__(self) -> str:
         p = self.count_parameters()
-        return f"EdgeJuFormer(params={p:,}, size={p * 4 / 1024:.1f} KB)"
+        return f"RGMixNet(params={p:,}, size={p * 4 / 1024:.1f} KB)"
 
 
-# ============================================================
-# Factory & build_model (required by model registry)
-# ============================================================
+# ===========================================================================
+# Backward-compatible class aliases
+# ===========================================================================
 
-def edgejuformer(num_classes: int = 5) -> EdgeJuFormer:
-    return EdgeJuFormer(num_classes=num_classes, width_mult=0.5, use_se=False)
-
-
-def edgejuformer_s(num_classes: int = 5) -> EdgeJuFormer:
-    return EdgeJuFormer(num_classes=num_classes, width_mult=0.75, use_se=False)
+RepDWConv = MRDW
+TinyTokenMixer = GCM
+EdgeJuFormerBlock = RGMixBlock
+EdgeJuFormer = RGMixNet
 
 
-def edgejuformer_l(num_classes: int = 5) -> EdgeJuFormer:
-    return EdgeJuFormer(num_classes=num_classes, width_mult=1.0, use_se=False)
+# ===========================================================================
+# Factory & Registry Entrypoint
+# ===========================================================================
+
+def rg_mixnet(num_classes: int = 5) -> RGMixNet:
+    return RGMixNet(num_classes=num_classes, width_mult=0.5, use_se=False)
 
 
-def edgejuformer_xs(num_classes: int = 5) -> EdgeJuFormer:
-    return EdgeJuFormer(num_classes=num_classes, width_mult=0.5, use_se=True)
+def rg_mixnet_d3(num_classes: int = 5) -> RGMixNet:
+    return RGMixNet(num_classes=num_classes, width_mult=0.5, use_se=False, stage3_blocks=3)
+
+
+def edgejuformer(num_classes: int = 5) -> RGMixNet:
+    return rg_mixnet(num_classes=num_classes)
+
+
+def edgejuformer_s(num_classes: int = 5) -> RGMixNet:
+    return RGMixNet(num_classes=num_classes, width_mult=0.75, use_se=False)
+
+
+def edgejuformer_l(num_classes: int = 5) -> RGMixNet:
+    return RGMixNet(num_classes=num_classes, width_mult=1.0, use_se=False)
+
+
+def edgejuformer_xs(num_classes: int = 5) -> RGMixNet:
+    return RGMixNet(num_classes=num_classes, width_mult=0.5, use_se=True)
 
 
 def build_model(
-    name: str = "juformer",
+    name: str = "rg_mixnet",
     num_classes: int = 5,
     in_channels: int = 3,
-    pretrained: bool = False,  # accepted for uniform CLI compatibility (trained from scratch)
+    pretrained: bool = False,
     **kwargs,
-) -> EdgeJuFormer:
+) -> RGMixNet:
+    """Build RG-MixNet (or any registered ablation/scaling variant)."""
     cfg = MODEL_CONFIGS.get(name)
     if cfg is None:
         raise ValueError(
             f"Unknown variant '{name}'. Choose from: {list(MODEL_CONFIGS)}"
         )
 
-    model = EdgeJuFormer(
+    model = RGMixNet(
         num_classes=num_classes,
         width_mult=cfg.get("width_mult", 0.5),
         use_se=cfg.get("use_se", False),
@@ -888,7 +1010,7 @@ def build_model(
 if __name__ == "__main__":
     x = torch.randn(2, 3, 224, 224)
     print(f"{'Variant':<22} {'Group':<10} {'Train':>9} {'Deploy':>9} {'Diff':>10}  Note")
-    print("-" * 100)
+    print("-" * 104)
     for name, cfg in MODEL_CONFIGS.items():
         m = build_model(name, num_classes=5)
         m.eval()
