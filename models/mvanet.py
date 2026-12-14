@@ -334,27 +334,15 @@ MODEL_CONFIGS = {
         "k0": 84, "k_list": [18, 24, 30], "t": 1.7, "a1": 1.0, "a2": 0.8, "p": 1,
         "input_size": 224, "params_M": 0.156, "note": _PAPER_NOTE,
     },
-    "mvanet_1": {
-        "k0": 84, "k_list": [96, 138, 192], "t": 1.5, "a1": 0.7, "a2": 0.6, "p": 1,
-        "input_size": 224, "params_M": 1.588, "note": _PAPER_NOTE,
-    },
-    "mvanet_2": {
-        "k0": 84, "k_list": [96, 138, 192], "t": 1.5, "a1": 0.7, "a2": 0.6, "p": 2,
-        "input_size": 224, "params_M": 1.495, "note": _PAPER_NOTE,
-    },
-    "mvanet_3": {
-        "k0": 84, "k_list": [96, 138, 192], "t": 1.5, "a1": 0.7, "a2": 0.6, "p": 3,
-        "input_size": 224, "params_M": 1.357, "note": _PAPER_NOTE,
-    },
 }
 
-DEFAULT_VARIANT = "mvanet_3"
+DEFAULT_VARIANT = "mvanet_1_tiny"
 
 _ARCH_KEYS = ("k0", "k_list", "t", "a1", "a2", "p")
 
 
 def build_model(
-    name: str = "mvanet_3",
+    name: str = "mvanet_1_tiny",
     num_classes: int = 5,
     in_channels: int = 3,
     pretrained: bool = False,
@@ -380,15 +368,3 @@ def build_model(
 
 def mvanet_1_tiny(num_classes: int = 4, in_channels: int = 3) -> MvANet:
     return build_model("mvanet_1_tiny", num_classes, in_channels)
-
-
-def mvanet_1(num_classes: int = 4, in_channels: int = 3) -> MvANet:
-    return build_model("mvanet_1", num_classes, in_channels)
-
-
-def mvanet_2(num_classes: int = 4, in_channels: int = 3) -> MvANet:
-    return build_model("mvanet_2", num_classes, in_channels)
-
-
-def mvanet_3(num_classes: int = 4, in_channels: int = 3) -> MvANet:
-    return build_model("mvanet_3", num_classes, in_channels)

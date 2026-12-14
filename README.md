@@ -29,7 +29,7 @@ python download_data.py --dataset jujube
 | Source | Models |
 |--------|--------|
 | `torchvision` (9) | `efficientnet_b0`, `mnasnet0_5`, `mobilenet_v2`, `mobilenet_v3_small`, `regnet_y_400mf`, `resnet18`, `shufflenet_v2_x0_5`, `squeezenet1_0`, `squeezenet1_1` |
-| `timm` (24) | `convnext_atto`, `convnext_femto`, `deit_tiny_patch16_224`, `edgenext_xx_small`, `efficientformer_l1`, `efficientnet_lite0`, `efficientvit_m0`, `fastvit_t8`, `fbnetc_100`, `ghostnetv2_100`, `levit_128s`, `mixnet_s`, `mobilenetv4_conv_small`, `mobileone_s0`, `mobilevit_xxs`, `mobilevitv2_050`, `poolformer_s12`, `regnetx_002`, `repghostnet_050`, `repvgg_a0`, `spnasnet_100`, `starnet_s1`, `tinynet_e`, `vanillanet_5` |
+| `timm` (23) | `convnext_atto`, `convnext_femto`, `deit_tiny_patch16_224`, `edgenext_xx_small`, `efficientformer_l1`, `efficientnet_lite0`, `efficientvit_m0`, `fastvit_t8`, `fbnetc_100`, `ghostnetv2_100`, `levit_128s`, `mixnet_s`, `mobilenetv4_conv_small`, `mobileone_s0`, `mobilevit_xxs`, `mobilevitv2_050`, `poolformer_s12`, `regnetx_002`, `repghostnet_050`, `repvgg_a0`, `spnasnet_100`, `starnet_s1`, `tinynet_e` |
 
 ## Setup
 
