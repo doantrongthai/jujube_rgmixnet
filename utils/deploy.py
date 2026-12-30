@@ -1,9 +1,8 @@
 """Unified deployment / structural re-parameterization utilities.
 
-Ensures fair A*/Q1 efficiency comparison by fusing multi-branch training blocks
-(e.g., JuFormer RepDWConv, timm MobileOne, RepVGG, FastViT, RepGhostNet) into
-their deployment-time single-branch graphs before measuring deploy parameters,
-FLOPs/GMACs, model size, and inference latency.
+Analytically folds multi-branch training blocks (e.g., RG-MixNet MRDW and
+timm RepVGG) into single-path deployment graphs before measuring deployed
+parameters, FLOPs/MACs, model size, and inference latency.
 """
 
 from __future__ import annotations
@@ -109,7 +108,7 @@ def reparameterize_for_deploy(
         with torch.no_grad():
             y_before = src(x_check)
 
-    # 1. Custom model reparameterize() (e.g., JuFormer RepDWConv)
+    # 1. Custom model reparameterize() (e.g., RG-MixNet MRDW)
     if callable(getattr(deploy_model, "reparameterize", None)):
         deploy_model.reparameterize()
         deploy_model.eval().to(device)

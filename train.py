@@ -35,22 +35,23 @@ from utils import (
 )
 
 DATASET_CONFIGS = {
-    "jujube":      str(PROJECT_ROOT / "configs" / "jujube.yaml"),
     "jujube_ours": str(PROJECT_ROOT / "configs" / "jujube_ours.yaml"),
+    "jujube12000": str(PROJECT_ROOT / "configs" / "jujube12000.yaml"),
+    "jujube":      str(PROJECT_ROOT / "configs" / "jujube12000.yaml"),
 }
 SPLIT_SEED = 42
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Train JuFormer and standard baselines on jujube datasets",
+        description="Train RG-MixNet and benchmark baselines on postharvest jujube datasets",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  python train.py --dataset jujube_ours --model juformer --seed 1 2 3 4 5\n"
-            "  python train.py --dataset jujube_ours --model juformer_x_gem --seed 0\n"
-            "  python train.py --dataset jujube_ours --model edgenext_xx_small --seed 1 2 3 4 5\n"
-            "  python train.py --dataset jujube --model juformer --seed 1 2 3 4 5\n"
+            "  python train.py --dataset jujube_ours --model rg_mixnet --seed 1 2 3 4 5\n"
+            "  python train.py --dataset jujube12000 --model rg_mixnet --seed 1\n"
+            "  python train.py --dataset jujube_ours --model rg_mixnet_no_gcm --seed 1\n"
+            "  python train.py --dataset jujube_ours --model efficientnet_b0 --seed 1 2 3 4 5\n"
         ),
     )
     p.add_argument("--dataset", required=True, choices=list(DATASET_CONFIGS.keys()))

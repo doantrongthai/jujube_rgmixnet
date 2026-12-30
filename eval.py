@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
-"""Unified A*/Q1 Checkpoint Evaluator & Benchmark Table Generator.
+"""Unified Checkpoint Evaluator & Statistical Benchmark Generator.
 
-Loads ALREADY-TRAINED checkpoints (`best.pth`, `runs/` directories, or `.zip`
-weight archives) without retraining, applies unified deployment re-parameterization
-to every re-parameterizable model (JuFormer, MobileOne, RepVGG, FastViT,
-RepGhostNet, ...), evaluates on the exact fixed test split (`SPLIT_SEED=42`),
-measures deploy Params / GMACs / FP32 & FP16 latency on the same hardware,
-computes paired statistical significance tests vs a reference model, and exports
-CSV + Markdown + LaTeX tables.
+Loads trained checkpoints (``best.pth``, ``runs/`` directories, or ``.zip``
+weight archives), applies analytical deployment re-parameterization (MRDW /
+RepVGG), evaluates on the fixed test split (``SPLIT_SEED=42``), measures deploy
+parameters / FLOPs / latency, runs paired statistical significance tests
+(paired Student's t-test, Wilcoxon signed-rank, McNemar) relative to a reference
+model, and exports CSV, Markdown, and LaTeX tables.
 
 Examples:
-    # Evaluate all models in runs/jujube_ours (require 5 seeds):
-    python eval.py --dataset jujube_ours --runs-dir runs/jujube_ours --reference juformer
-
-    # Evaluate seed-0 ablation screening results:
-    python eval.py --dataset jujube_ours --runs-dir runs/jujube_ours --min-seeds 1 --only-prefix juformer
-
-    # Evaluate directly from a folder of saved .zip weight archives (existing 25 baselines + juformer):
-    python eval.py --dataset jujube_ours --zips-dir "/content/Weight zip" --reference juformer
-
-    # Evaluate a single zip archive:
-    python eval.py --dataset jujube_ours --zip JuMixNet_5seeds_weights.zip --model juformer
+    python eval.py --dataset jujube_ours --runs-dir runs/jujube_ours --reference rg_mixnet
+    python eval.py --dataset jujube_ours --runs-dir runs/jujube_ours --min-seeds 1 --only-prefix rg_mixnet
+    python eval.py --dataset jujube_ours --zips-dir path/to/weights --reference rg_mixnet
 """
 
 from __future__ import annotations
@@ -74,12 +65,12 @@ def parse_args() -> argparse.Namespace:
                    help="Optional model name override (used with --zip if checkpoint lacks config.model)")
     p.add_argument("--loss", type=str, default="cross_entropy")
     p.add_argument("--only-prefix", type=str, default=None,
-                   help="Only evaluate models starting with this prefix (e.g. 'juformer')")
+                   help="Only evaluate models starting with this prefix (e.g. 'rg_mixnet')")
     p.add_argument("--seeds", type=int, nargs="+", default=None,
-                   help="Optional seed filter (e.g. --seeds 0 or --seeds 1 2 3 4 5)")
+                   help="Optional seed filter (e.g. --seeds 1 2 3 4 5)")
     p.add_argument("--min-seeds", type=int, default=5,
-                   help="Minimum required seeds to be marked ACCEPTED (default: 5; use 1 for seed-0 ablation)")
-    p.add_argument("--reference", type=str, default="juformer",
+                   help="Minimum required seeds to be marked ACCEPTED (default: 5; use 1 for single-seed runs)")
+    p.add_argument("--reference", type=str, default="rg_mixnet",
                    help="Reference model name for paired statistical significance tests")
     p.add_argument("--output-dir", type=str, default="eval_results",
                    help="Directory for CSV, Markdown, LaTeX, and JSON benchmark reports")

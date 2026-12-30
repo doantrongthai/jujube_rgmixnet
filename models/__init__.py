@@ -1,20 +1,13 @@
-"""Model registry.
+"""Model registry for RG-MixNet and all 16 benchmark baselines.
 
-Scans all .py files in this directory and registers every variant from their
-MODEL_CONFIGS dict into a flat lookup table.
+Scans all model modules in ``models/`` and exposes a unified factory API
+supporting canonical paper names, ablation variants, and legacy checkpoint aliases.
 
-Callable names
---------------
-Direct variant:
-    --model juformer          proposed JuFormer (width_mult=1.0)
-    --model juformer_s        proposed JuFormer small (width_mult=0.75)
-    --model juformer_a1       ablation variant (no RepDWConv)
-    --model mobilenet_v2      torchvision baseline
-    --model convnext_femto    timm baseline
-
-Arch alias (→ DEFAULT_VARIANT of that file):
-    --model convnext          → convnext_atto
-    --model edgenext          → edgenext_xx_small
+Example usage:
+    --model rg_mixnet              Proposed RG-MixNet (83.9 K deployed params)
+    --model rg_mixnet_no_gcm       Ablation: without GCM
+    --model efficientnet_b0        ImageNet-1K pretrained CNN baseline
+    --model ju_lite_mobile_att     Jujube-specific baseline
 """
 
 from __future__ import annotations
@@ -23,12 +16,9 @@ from importlib import import_module
 from pathlib import Path
 from typing import List, Optional
 
-# variant_name  → module  (e.g. "juformer_s"   → juformer module)
 _VARIANTS: dict = {}
-# arch_name     → module  (e.g. "juformer"     → juformer module)
-_MODULES: dict  = {}
-# alias/arch    → default variant  (e.g. "convnext" → "convnext_atto")
-_ALIASES: dict  = {}
+_MODULES: dict = {}
+_ALIASES: dict = {}
 
 
 def _scan() -> None:
@@ -58,21 +48,20 @@ def _scan() -> None:
             _ALIASES.setdefault(key, default)
         for alias in getattr(mod, "ARCH_ALIASES", []):
             _ALIASES.setdefault(alias, default)
+        for legacy, target in getattr(mod, "LEGACY_ALIASES", {}).items():
+            _ALIASES.setdefault(legacy, target)
 
 
 _scan()
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-def build_model(name: str, num_classes: int,
-                in_channels: int = 3, **kwargs):
-    """Build a model by variant name or arch alias.
-
-    Raises ValueError with the full list of valid names if *name* is unknown.
-    """
+def build_model(
+    name: str,
+    num_classes: int,
+    in_channels: int = 3,
+    **kwargs,
+):
+    """Build a model by canonical variant name or alias."""
     if name in _VARIANTS:
         return _VARIANTS[name].build_model(
             name=name, num_classes=num_classes,
@@ -86,23 +75,35 @@ def build_model(name: str, num_classes: int,
         )
     raise ValueError(
         f"Model '{name}' not found.\n"
-        f"  Variants : {sorted(_VARIANTS)}\n"
-        f"  Aliases  : {sorted(_ALIASES)}"
+        f"  Available variants: {sorted(_VARIANTS)}\n"
+        f"  Available aliases : {sorted(_ALIASES)}"
     )
 
 
-def list_models() -> List[str]:
-    """All callable names — variants + aliases."""
-    return sorted(set(_VARIANTS) | set(_ALIASES))
+def get_model(
+    name: str,
+    num_classes: int = 5,
+    in_channels: int = 3,
+    **kwargs,
+):
+    """Convenience alias matching FloodEdgeNet's ``get_model`` API."""
+    return build_model(name=name, num_classes=num_classes, in_channels=in_channels, **kwargs)
+
+
+def list_models(include_aliases: bool = False) -> List[str]:
+    """Return canonical registered variant names (and optional aliases)."""
+    if include_aliases:
+        return sorted(set(_VARIANTS) | set(_ALIASES))
+    return sorted(_VARIANTS)
 
 
 def list_archs() -> List[str]:
-    """One entry per registered model file (ARCH_NAME)."""
-    return list(_MODULES)
+    """One entry per registered model architecture file."""
+    return sorted(_MODULES)
 
 
 def list_variants(arch_name: str) -> List[str]:
-    """All variant names that belong to *arch_name*."""
+    """All canonical variant names belonging to *arch_name*."""
     mod = _MODULES.get(arch_name)
     if mod is None:
         return []

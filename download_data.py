@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Auto-download jujube datasets (`jujube` and `jujube_ours`).
+"""Auto-download jujube datasets (`jujube_ours` and `jujube12000` / `jujube`).
 
 Usage (standalone):
     python download_data.py                        # download both datasets
-    python download_data.py --dataset jujube
     python download_data.py --dataset jujube_ours
-
-Usage (from code):
-    from download_data import ensure_dataset
-    ensure_dataset("jujube",      data_root="./data/jujube")
-    ensure_dataset("jujube_ours", data_root="./data/jujube_ours")
+    python download_data.py --dataset jujube12000
 """
 
 from __future__ import annotations
@@ -22,6 +17,14 @@ from pathlib import Path
 from typing import Dict, List
 
 DATASETS: Dict[str, Dict] = {
+    "jujube12000": {
+        "gdrive_id": "1HIel83uhuvH4MxYrSQLZvZl5cTWqolNJ",
+        "default_root": "./data/jujube12000",
+        "expected_classes": [
+            "niaozhuo", "meibian", "liekou",
+            "haozao", "gantiao", "bianxing",
+        ],
+    },
     "jujube": {
         "gdrive_id": "1HIel83uhuvH4MxYrSQLZvZl5cTWqolNJ",
         "default_root": "./data/jujube",
